@@ -3999,6 +3999,143 @@ async function probarAsistenteVarias(navegador) {
 }
 
 /**
+ * Peticiones encadenadas: «ábreme los estrados del 456/2025 del primero civil»
+ * y luego «regístralo». Antes, al terminar cada acción el asistente olvidaba
+ * de qué se hablaba y volvía a preguntar el número y el juzgado. El modelo
+ * simulado solo puede completar la orden con lo que la app le pase en el
+ * CONTEXTO RECIENTE del prompt: si no llega, pregunta, como hacía antes.
+ */
+async function probarAsistenteEncadenado(navegador) {
+    console.log('\nAsistente: peticiones encadenadas');
+    const contexto = await navegador.newContext({ viewport: { width: 1280, height: 850 } });
+    await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); localStorage.setItem('voz_tts_activado', '0'); } catch (e) {} });
+    const page = await contexto.newPage();
+    const errores = [];
+    page.on('pageerror', e => errores.push(e.message));
+    try {
+        await page.goto(`http://localhost:${PUERTO}/index.html`, { waitUntil: 'load' });
+        await page.waitForFunction(() => typeof crearExpedienteCore === 'function' && typeof db !== 'undefined' && !!db, { timeout: 15000 });
+        await page.waitForTimeout(800);
+        await page.evaluate(async () => {
+            await guardarConfig('ia_api_key', 'CLAVE-DE-PRUEBA');
+            window.__abiertas = [];
+            window.open = (url) => { window.__abiertas.push(url); return { focus() {} }; };
+            window.__sistemas = [];
+            // Lo que el modelo ve de lo anterior: el CONTEXTO RECIENTE del prompt.
+            const contextoDe = (sistema) => {
+                const m = /CONTEXTO RECIENTE \([^\n]*\):\n(\[.*\])\n/.exec(sistema);
+                return m ? JSON.parse(m[1]) : [];
+            };
+            const orden = (accion, parametros) => JSON.stringify({ accion, parametros, faltan_datos: false, pregunta: null, resumen: 'x' });
+            const pregunta = (texto) => JSON.stringify({ accion: 'responder', parametros: {}, faltan_datos: true, pregunta: texto, resumen: null });
+            window.llamarIA = async (_, op) => {
+                window.__sistemas.push(op.sistema);
+                const dicho = [...op.historial].reverse().find(t => t.role === 'user').content;
+                const ctx = contextoDe(op.sistema);
+                const ultimo = ctx[0] && ctx[0].asuntos ? ctx[0].asuntos[0] : null;
+                if (/^ábreme los estrados del 456\/2025/.test(dicho)) {
+                    return orden('buscar_tsj', { valor: '456/2025', tipoBusqueda: 'numero', juzgado: 'JUZGADO PRIMERO CIVIL CANCUN' });
+                }
+                if (/^abre el expediente 789\/2025/.test(dicho)) {
+                    return orden('abrir_expediente', { expedienteId: null, expedienteRef: '789/2025' });
+                }
+                if (/^ábreme el amparo directo 486\/2026/.test(dicho)) {
+                    return orden('buscar_pjf', { numero: '486/2026', organismo: 'primer tribunal colegiado del 27 circuito', tipoAsunto: 'amparo directo' });
+                }
+                if (/^regístralo/.test(dicho)) {
+                    const numero = ultimo && (ultimo.numero || ultimo.referencia);
+                    const juzgadoDicho = /segundo civil/.test(dicho) ? 'JUZGADO SEGUNDO CIVIL CANCUN' : null;
+                    const juzgado = juzgadoDicho || (ultimo && ultimo.juzgado);
+                    if (!numero || !juzgado || (ultimo && ultimo.enCatalogo)) return pregunta('¿Qué número y en qué juzgado lo registro?');
+                    return orden('crear_expediente', { tipoRegistro: 'numero', valor: numero, institucion: ultimo.institucion || 'TSJ',
+                        juzgado, tipoAsunto: ultimo.tipoAsunto || null, comentario: '' });
+                }
+                if (/^agéndale/.test(dicho)) {
+                    if (!ultimo || !ultimo.expedienteId) return pregunta('¿De qué expediente?');
+                    return orden('crear_evento', { titulo: 'Audiencia', tipo: 'audiencia', fecha: '2026-12-10', hora: '10:00', todoElDia: false, expedienteId: ultimo.expedienteId, descripcion: '' });
+                }
+                return orden('responder', {});
+            };
+        });
+        await page.click('#voz-fab');
+        await page.waitForSelector('#voz-input', { state: 'visible' });
+
+        const decir = async (texto) => {
+            const antes = await page.evaluate(() => document.querySelectorAll('#voz-chat .voz-msg-asistente').length);
+            await page.fill('#voz-input', texto);
+            await page.click('#voz-enviar');
+            await page.waitForFunction((n) => document.querySelectorAll('#voz-chat .voz-msg-asistente').length > n ||
+                (document.getElementById('voz-confirmacion') || {}).style?.display === 'block', antes, { timeout: 8000 });
+            await page.waitForTimeout(250);
+        };
+        const ultimoMensaje = () => page.evaluate(() => [...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop().textContent);
+        // Si no llega a pedir confirmación (volvió a preguntar), se anota el
+        // fallo y se sigue: no se corta el resto de las pruebas.
+        const confirmar = async (que) => {
+            try {
+                await page.waitForSelector('#voz-confirmacion', { state: 'visible', timeout: 6000 });
+            } catch (e) {
+                verificar(`encadenado: ${que} llega a la confirmación`, false, 'en su lugar dijo: ' + await ultimoMensaje());
+                return '';
+            }
+            const texto = await page.textContent('#voz-confirmacion-texto');
+            await page.click('#voz-btn-confirmar');
+            await page.waitForTimeout(900);
+            return texto;
+        };
+        const expedientes = () => page.evaluate(async () => (await obtenerExpedientes()).map(e => ({ id: e.id, numero: e.numero, juzgado: e.juzgado, institucion: e.institucion, pjfOrgId: e.pjfOrgId || null, pjfTipoAsunto: e.pjfTipoAsunto || null })));
+
+        // 1) Estrados de un asunto que no tiene → «regístralo» → «agéndale».
+        await decir('ábreme los estrados del 456/2025 del primero civil de Cancún');
+        verificar('encadenado: abre los estrados del 456/2025', (await page.evaluate(() => window.__abiertas.slice())).some(u => u.includes(encodeURIComponent('456/2025'))));
+        await decir('regístralo');
+        const conf1 = await confirmar('«regístralo»');
+        verificar('encadenado: «regístralo» no vuelve a preguntar: propone el alta con el número y el juzgado', /Crear un expediente/.test(conf1), conf1);
+        let exps = await expedientes();
+        const alta = exps.find(e => e.numero === '456/2025');
+        igual('encadenado: queda registrado en el juzgado que se consultó', alta && [alta.institucion, alta.juzgado], ['TSJ', 'JUZGADO PRIMERO CIVIL CANCUN']);
+        const sistemaAlta = await page.evaluate(() => window.__sistemas[window.__sistemas.length - 1]);
+        verificar('encadenado: el modelo vio el asunto en el CONTEXTO RECIENTE, sin estar en el catálogo',
+            /CONTEXTO RECIENTE/.test(sistemaAlta) && /"numero":"456\/2025","institucion":"TSJ","juzgado":"JUZGADO PRIMERO CIVIL CANCUN","enCatalogo":false/.test(sistemaAlta), sistemaAlta.slice(sistemaAlta.indexOf('CONTEXTO RECIENTE'), sistemaAlta.indexOf('CONTEXTO RECIENTE') + 400));
+
+        await decir('agéndale la audiencia el jueves a las 10');
+        await confirmar('«agéndale»');
+        const evento = await page.evaluate(async () => (await obtenerEventos()).map(e => ({ exp: e.expedienteId, titulo: e.titulo }))[0]);
+        igual('encadenado: «agéndale» va al expediente recién registrado (el contexto ya trae su id)', evento || null, alta ? { exp: alta.id, titulo: 'Audiencia' } : 'sin alta');
+
+        // 2) Un expediente que no tiene: lo dice, y «regístralo en el segundo civil» usa ese número.
+        await decir('abre el expediente 789/2025');
+        const aviso = await ultimoMensaje();
+        verificar('no lo tiene: lo dice y ofrece darlo de alta', /No tienes el expediente 789\/2025 en tu catálogo/.test(aviso) && /darlo de alta/.test(aviso), aviso);
+        await decir('regístralo en el segundo civil de Cancún');
+        await confirmar('«regístralo en el segundo civil»');
+        exps = await expedientes();
+        const alta2 = exps.find(e => e.numero === '789/2025');
+        igual('no lo tiene: se registra con el número de antes y el juzgado que dijo ahora', alta2 && alta2.juzgado, 'JUZGADO SEGUNDO CIVIL CANCUN');
+
+        // 3) Del PJF: el órgano y el tipo de asunto pasan tal cual al alta.
+        await decir('ábreme el amparo directo 486/2026 del primer colegiado del 27 circuito');
+        await decir('regístralo');
+        const conf3 = await confirmar('«regístralo» (PJF)');
+        exps = await expedientes();
+        const alta3 = exps.find(e => e.numero === '486/2026');
+        verificar('PJF: «regístralo» lo da de alta en el órgano y con el tipo de asunto de la consulta',
+            !!alta3 && alta3.institucion === 'PJF' && String(alta3.pjfOrgId) === '462' && !!alta3.pjfTipoAsunto, JSON.stringify(alta3) + ' · ' + conf3);
+        verificar('PJF: y lo dice', /como Amparo Directo/i.test(await ultimoMensaje()), await ultimoMensaje());
+
+        // 4) Lo que ya está registrado no se vuelve a crear.
+        await decir('regístralo');
+        const repetido = await ultimoMensaje();
+        verificar('lo ya registrado no se duplica: el modelo lo ve en el catálogo y pregunta', /Qué número y en qué juzgado/.test(repetido) &&
+            (await expedientes()).filter(e => e.numero === '486/2026').length === 1, repetido);
+
+        igual('encadenado: sin errores de JavaScript', errores, []);
+    } finally {
+        await contexto.close();
+    }
+}
+
+/**
  * «Ábreme los estrados del 120, 121 y 130…»: el asistente abre TODOS los que
  * se le piden. El navegador deja abrir una ventana por clic, así que se
  * simula igual: la primera pasa y las que se abren solas después las bloquea.
@@ -7345,6 +7482,7 @@ async function main() {
         await probarApartadoOtros(navegador);
         await probarAsistenteVarias(navegador);
         await probarAsistenteVariosEstrados(navegador);
+        await probarAsistenteEncadenado(navegador);
         await probarAsistenteOrdenesDelModelo(navegador);
         await probarAsuntosConMismoNumero(navegador);
         await probarImportacionPorTipoDeAsunto(navegador);
