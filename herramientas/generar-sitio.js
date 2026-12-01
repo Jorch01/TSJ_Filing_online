@@ -3,7 +3,8 @@
  * Genera las páginas públicas del sitio (las que encuentra Google):
  *
  *   /                                   presentación de la herramienta
- *   /estrados-tsj-quintana-roo/         los 52 juzgados y salas del TSJ
+ *   /estrados-tsj-quintana-roo/         los 52 juzgados y salas del TSJ, y el préstamo
+ *                                       de expedientes de los mercantiles de Cancún
  *   /expedientes-pjf-quintana-roo/      los órganos federales del 27º circuito
  *   /calculadora-finiquito-liquidacion/ la calculadora laboral, funcionando
  *   /estrados-laborales-quintana-roo/   el TCA y las Juntas de Conciliación
@@ -32,7 +33,7 @@ const APP = '/docs/';
 const WHATSAPP_RECOMENDAR = 'https://wa.me/?text=' + encodeURIComponent(
     'Te recomiendo TSJ Filing Online: estrados del TSJ de Quintana Roo, del PJF y del TCA, agenda de audiencias, IA que lee los acuerdos, calculadora de finiquito y estudio de viabilidad de marca en el IMPI. Gratis y sin registro. ' +
     'https://tsjia.empirica.mx/?utm_source=recomendacion&utm_medium=whatsapp&utm_campaign=colega');
-const ACTUALIZADO = '2026-11-22';
+const ACTUALIZADO = '2026-12-01';
 
 // ==================== DATOS DE LOS CATÁLOGOS ====================
 
@@ -45,6 +46,25 @@ function juzgadosTSJ() {
     // esta página es de los juzgados y salas que sí publican ahí.
     return ctx.__CAT.filter(c => !c.sinEstrados).map(c => ({ nombre: c.nombre, icono: c.icono, juzgados: [...c.juzgados] }));
 }
+
+// El préstamo de expedientes de los mercantiles de Cancún: la dirección del
+// formulario del TSJ y los juzgados salen del mismo módulo que usa la app.
+function prestamoMercantil() {
+    const ctx = {};
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(path.join(RAIZ, 'docs/js/prestamo-expediente.js'), 'utf8'), ctx);
+    const P = ctx.PRESTAMO_EXPEDIENTE;
+    const juzgados = [...P.JUZGADOS_PRESTAMO];
+    // «los juzgados Primero, Segundo, Tercero y Oral Mercantil de Cancún»
+    const cuales = juzgados.map(j => (/^JUZGADO (\S+) MERCANTIL CANCUN$/.exec(j) || [])[1]).filter(Boolean)
+        .map(w => w.charAt(0) + w.slice(1).toLowerCase());
+    const unir = (l) => l.length > 1 ? l.slice(0, -1).join(', ') + ' y ' + l[l.length - 1] : l.join('');
+    const frase = cuales.length === juzgados.length
+        ? `los juzgados ${unir(cuales)} Mercantil de Cancún`
+        : 'los juzgados ' + unir(juzgados);
+    return { url: P.URL_PRESTAMO, juzgados, frase };
+}
+const PRESTAMO = prestamoMercantil();
 
 function organosPJFQuintanaRoo() {
     const todos = JSON.parse(fs.readFileSync(path.join(RAIZ, 'docs/data/organismos.json'), 'utf8'));
@@ -327,7 +347,7 @@ function paginaInicio(cat, pjf, lim, planes) {
     const mensual = (p) => Math.round(p.precio / p.meses);
     const ahorro = (p) => Math.round((1 - mensual(p) / mensual(planes[0])) * 100);
     const funciones = [
-        ['🏢', 'Estrados del TSJ en un clic', `Los ${totalJuzgados} juzgados y salas del TSJ de Quintana Roo. Busca por número o por nombre y revisa varios expedientes a la vez.`, '/estrados-tsj-quintana-roo/'],
+        ['🏢', 'Estrados del TSJ en un clic', `Los ${totalJuzgados} juzgados y salas del TSJ de Quintana Roo. Busca por número o por nombre, revisa varios expedientes a la vez y, en los mercantiles de Cancún, prepara la solicitud de préstamo del expediente.`, '/estrados-tsj-quintana-roo/'],
         ['🤖', 'La IA lee los acuerdos por ti', 'Pega o fotografía un acuerdo: detecta expediente, juzgado, audiencias y plazos, y los guarda en tu agenda.'],
         ['🏛️', 'Expedientes federales (PJF)', `Consulta en el portal del PJF, con los ${totalPJF} órganos federales de Quintana Roo a la mano.`, '/expedientes-pjf-quintana-roo/'],
         ['📋', 'Sesiones de Tribunales Colegiados', 'La app revisa las listas de sesión del PJF y te dice si tu amparo directo, revisión o queja está listado: fecha, ponente y secretario.', RUTA_SESIONES],
@@ -531,7 +551,9 @@ const PREGUNTAS_ESTRADOS = [
     ['¿Incluye las salas de segunda instancia?',
         'Sí, las salas civiles, mercantiles, familiares y penales del Tribunal, con su buscador de segunda instancia.'],
     ['¿Y las causas penales?',
-        'Los juzgados penales del TSJ no publican sus acuerdos en los estrados electrónicos. De una causa penal se pueden consultar sus tocas en las salas penales, que se buscan por el número de la causa, y la agenda de audiencias del juzgado. TSJ Filing Online abre las dos cosas desde el expediente.']
+        'Los juzgados penales del TSJ no publican sus acuerdos en los estrados electrónicos. De una causa penal se pueden consultar sus tocas en las salas penales, que se buscan por el número de la causa, y la agenda de audiencias del juzgado. TSJ Filing Online abre las dos cosas desde el expediente.'],
+    ['¿Cómo pido en préstamo un expediente de un juzgado mercantil de Cancún?',
+        'Los juzgados Primero, Segundo, Tercero y Oral Mercantil de Cancún reciben la solicitud de préstamo de expedientes en el portal de gestión judicial del TSJ. El formulario pide el órgano judicial, el tipo de documento, el número y el año del expediente por separado, y tu nombre, correo y tipo de identificación. En TSJ Filing Online, el botón 📂 del expediente te deja esos datos listos para copiar y abre el formulario oficial, que envías tú. También se lo puedes pedir al asistente de voz: «pide en préstamo el 1234/2026 del primero mercantil».']
 ];
 
 function paginaEstrados(cat) {
@@ -549,7 +571,7 @@ function paginaEstrados(cat) {
             <div class="sitio-ancho">
                 <nav class="sitio-migas" aria-label="Ruta"><a href="/">Inicio</a> › Estrados del TSJ</nav>
                 <h1>Estrados electrónicos del TSJ de Quintana Roo</h1>
-                <p class="sitio-lead">Consulta los acuerdos de los ${total} juzgados y salas del Tribunal Superior de Justicia de Quintana Roo por número de expediente o por nombre. Guarda tus expedientes y revísalos todos de corrido cada mañana.</p>
+                <p class="sitio-lead">Consulta los acuerdos de los ${total} juzgados y salas del Tribunal Superior de Justicia de Quintana Roo por número de expediente o por nombre. Guarda tus expedientes y revísalos todos de corrido cada mañana. En los juzgados mercantiles de Cancún, además, te deja lista la <a href="#prestamo-mercantil">solicitud de préstamo del expediente</a>.</p>
                 <div class="sitio-hero-botones">
                     <a class="btn btn-primary btn-lg" href="${APP}?tour=1#tribunales">Consultar estrados ahora →</a>
                 </div>
@@ -576,8 +598,34 @@ ${cat.map(c => `                    <section>
                         <h3>${c.icono} ${esc(titulo(c.nombre))}</h3>
                         <ul>
 ${c.juzgados.map(j => `                            <li>${esc(titulo(j))}</li>`).join('\n')}
-                        </ul>
+                        </ul>${c.juzgados.some(j => PRESTAMO.juzgados.includes(j)) ? `
+                        <p class="sitio-directorio-nota"><a href="#prestamo-mercantil">📂 Préstamo de expedientes en línea</a></p>` : ''}
                     </section>`).join('\n')}
+                </div>
+            </div>
+        </section>
+
+        <section class="sitio-seccion" id="prestamo-mercantil">
+            <div class="sitio-ancho">
+                <h2>📂 Préstamo de expedientes de los juzgados mercantiles de Cancún</h2>
+                <p class="sitio-sub">Cuando necesitas el expediente que está en el archivo de un juzgado mercantil de Cancún, el TSJ recibe la solicitud de préstamo en su portal de gestión judicial. Es para ${esc(PRESTAMO.frase)}.</p>
+                <h3>Qué pide el formulario del TSJ</h3>
+                <ul class="sitio-lista">
+                    <li><strong>Órgano judicial:</strong> el juzgado del expediente.</li>
+                    <li><strong>Tipo de documento:</strong> demanda, amparo, exhorto, despacho, expedientillo o carta rogatoria, y la competencia (mercantil).</li>
+                    <li><strong>Número y año del expediente,</strong> en casillas separadas: para el 1234/2026, 1234 y 2026.</li>
+                    <li><strong>Tus datos:</strong> nombre del solicitante, correo electrónico y tipo de identificación (INE, pasaporte, cédula o identificación de residente).</li>
+                </ul>
+                <h3>Cómo te ayuda TSJ Filing Online</h3>
+                <ol class="sitio-pasos">
+                    <li><strong>Toca 📂 en el expediente.</strong> Aparece en los expedientes de los juzgados mercantiles de Cancún, también en los archivados.</li>
+                    <li><strong>Copia cada dato.</strong> El número y el año ya separados, el juzgado, el tipo de documento y tus datos, que la app recuerda para la próxima, cada uno con su botón de copiar.</li>
+                    <li><strong>Envíalo en el portal del TSJ.</strong> Abre el formulario oficial desde ahí y lo envías tú: la app no manda nada por su cuenta.</li>
+                </ol>
+                <p>También se lo puedes pedir al asistente de voz: «pide en préstamo el 1234/2026 del primero mercantil».</p>
+                <div class="sitio-hero-botones">
+                    <a class="btn btn-primary btn-lg" href="${APP}?tour=1#expedientes">Prepararlo en la app →</a>
+                    <a class="btn btn-secondary btn-lg" href="${esc(PRESTAMO.url)}" target="_blank" rel="noopener">Formulario del TSJ ↗</a>
                 </div>
             </div>
         </section>

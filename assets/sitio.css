@@ -105,6 +105,7 @@ body.sitio { background: var(--bg-primary); }
 .sitio-directorio section { background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-lg); padding: 1rem 1.15rem; }
 .sitio-directorio h3 { font-size: 0.98rem; margin-bottom: 0.5rem; }
 .sitio-directorio ul { list-style: none; display: grid; gap: 0.25rem; font-size: 0.87rem; color: var(--text-secondary); }
+.sitio-directorio-nota { margin: 0.6rem 0 0; font-size: 0.85rem; font-weight: 600; }
 
 .sitio-faq { border-bottom: 1px solid var(--border-color); padding: 0.9rem 0; }
 .sitio-faq summary { cursor: pointer; font-weight: 650; color: var(--text-primary); list-style: none; display: flex; justify-content: space-between; gap: 1rem; }

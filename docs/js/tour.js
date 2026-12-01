@@ -250,6 +250,13 @@
                     texto: 'El historial de cambios, el timeline (notas, audiencias y cambios en orden) y archivar. Al archivar anota el resultado: así ves en estadísticas cuántos asuntos ganas.'
                 },
                 {
+                    // Solo si tiene un expediente de los mercantiles de Cancún (prestamo-expediente.js).
+                    saltarSi: async () => !document.querySelector('#lista-expedientes button[onclick*="PRESTAMO_EXPEDIENTE"]'),
+                    objetivo: '#lista-expedientes button[onclick*="PRESTAMO_EXPEDIENTE"]',
+                    titulo: 'Préstamo de expedientes mercantiles',
+                    texto: 'En los juzgados mercantiles de Cancún, 📂 te deja listos los datos para pedir el expediente en préstamo al archivo, en el portal del TSJ: el número y el año por separado, el juzgado y tus datos, cada uno con su botón de copiar. Lo envías tú allá.'
+                },
+                {
                     objetivo: '#archivo-toggle',
                     titulo: 'Lo concluido se archiva, no se borra',
                     texto: 'En el archivo lo consultas cuando quieras y, si el asunto revive, lo restauras con ♻️.'
@@ -400,6 +407,13 @@
                     objetivo: '#btn-toggle-seleccion-tsj',
                     titulo: 'Revisa varios a la vez',
                     texto: 'En "Expedientes TSJ", la selección masiva abre los estrados de todos los que marques, uno tras otro, o copia sus enlaces.'
+                },
+                {
+                    // Solo si tiene un expediente de los mercantiles de Cancún (prestamo-expediente.js).
+                    saltarSi: async () => !document.querySelector('#lista-expedientes-tsj button[onclick*="PRESTAMO_EXPEDIENTE"]'),
+                    objetivo: '#lista-expedientes-tsj button[onclick*="PRESTAMO_EXPEDIENTE"]',
+                    titulo: '¿Necesitas el expediente del archivo?',
+                    texto: 'En los juzgados mercantiles de Cancún, 📂 prepara la solicitud de préstamo del expediente: los datos que pide el portal del TSJ, listos para copiar. Lo envías tú allá.'
                 },
                 {
                     objetivo: '#page-busqueda .tribunal-selector',

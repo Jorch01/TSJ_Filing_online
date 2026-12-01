@@ -47,6 +47,7 @@ const ARCHIVOS_APP = [
     'js/seguimiento.js',
     'js/estrados-laborales.js',
     'js/estrados-penales.js',
+    'js/prestamo-expediente.js',
     'js/sesiones-pjf.js',
     'js/instalar.js',
     'js/tour.js',
