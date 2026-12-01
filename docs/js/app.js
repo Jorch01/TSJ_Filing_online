@@ -2060,6 +2060,7 @@ function renderCardArchivado(exp) {
                 ${urlEstradosExpediente(exp) ? `<button class="btn btn-sm btn-primary" onclick="abrirEstradosExpediente(${exp.id}, event)" title="Estrados electrónicos del TSJ">🌐</button>` : ''}
                 ${_botonEstradosLaborales(exp, true)}
                 ${_botonEstradosPenales(exp, true)}
+                ${_botonPrestamo(exp, true)}
                 ${_puedeBuscarEnPJF(exp, exp.institucion || 'TSJ') ? `<button class="btn btn-sm btn-primary" onclick="abrirBusquedaPJFGuardado(${exp.id}, event)" title="Publicaciones en el portal del PJF">🔍</button>` : ''}
                 <button class="btn btn-sm btn-info" onclick="verHistorialExpediente(${exp.id}, event)" title="Ver historial">📜</button>
                 <button class="btn btn-sm btn-success" onclick="desarchivarExpediente(${exp.id}, event)" title="Restaurar">♻️</button>
@@ -2219,6 +2220,7 @@ function renderTarjetaExpedienteHTML(exp, opciones = {}) {
         }
         actionsHTML += _botonEstradosLaborales(exp, false);
         actionsHTML += _botonEstradosPenales(exp, false);
+        actionsHTML += _botonPrestamo(exp, true);
         actionsHTML += `<button class="btn btn-sm btn-info" onclick="verPendientesDeExpediente(${exp.id}, event)" title="Ver pendientes">✅</button>`;
         actionsHTML += `<button class="btn btn-sm btn-secondary" onclick="${editarFn}(${exp.id}, event)" title="Editar">✏️</button>`;
         actionsHTML += _menuMasAccionesHTML(exp.id, eliminarFn);
@@ -2272,6 +2274,7 @@ function renderFilaExpedienteHTML(exp, opciones = {}) {
     }
     actionsHTML += _botonEstradosLaborales(exp, true);
     actionsHTML += _botonEstradosPenales(exp, true);
+    actionsHTML += _botonPrestamo(exp, true);
     actionsHTML += `<button class="btn btn-sm btn-info" onclick="verHistorialExpediente(${exp.id}, event)" title="Historial">📜</button>`;
     actionsHTML += `<button class="btn btn-sm btn-info" onclick="verTimelineExpediente(${exp.id}, event)" title="Timeline">📅</button>`;
     actionsHTML += `<button class="btn btn-sm btn-secondary" onclick="${editarFn}(${exp.id}, event)">✏️</button>`;
@@ -5018,6 +5021,21 @@ function _esPenalTSJ(exp) {
 function _botonEstradosPenales(exp, corto) {
     if (!_esPenalTSJ(exp)) return '';
     return `<button class="btn btn-sm btn-primary" onclick="ESTRADOS_PENALES.abrirDeExpediente(${exp.id}, event)" title="Tocas de la causa en las salas penales y agenda de audiencias del juzgado">${corto ? '⚖️' : '⚖️ Salas y agenda'}</button>`;
+}
+
+// Los mercantiles de Cancún: el TSJ recibe en línea la solicitud de préstamo
+// del expediente de su archivo. El botón abre la ventana con los datos que
+// pide su formulario y el enlace a él (prestamo-expediente.js).
+function _esPrestamoMercantil(exp) {
+    return typeof PRESTAMO_EXPEDIENTE !== 'undefined' && !!PRESTAMO_EXPEDIENTE.juzgadoDePrestamo(exp);
+}
+
+// Ojo: no puede ser btn-secondary. La delegación de clics de las tarjetas
+// (EVENT DELEGATION, en captura) toma cualquier botón gris de la tarjeta por
+// el de editar y abría la edición del expediente en vez del préstamo.
+function _botonPrestamo(exp, corto) {
+    if (!_esPrestamoMercantil(exp)) return '';
+    return `<button class="btn btn-sm btn-info" onclick="PRESTAMO_EXPEDIENTE.abrirDeExpediente(${exp.id}, event)" title="Pedir el expediente en préstamo (archivo del juzgado mercantil)">${corto ? '📂' : '📂 Préstamo'}</button>`;
 }
 
 async function abrirEstradosExpediente(id, event) {
@@ -9752,6 +9770,7 @@ async function verDetalleExpediente(expedienteId) {
     document.getElementById('modal-footer').innerHTML = `
         <button class="btn btn-secondary" onclick="cerrarModal()">Cerrar</button>
         ${botonEstrados}
+        ${_esPrestamoMercantil(exp) ? `<button class="btn btn-info" onclick="PRESTAMO_EXPEDIENTE.abrirDeExpediente(${exp.id});" title="Pedir el expediente en préstamo (archivo del juzgado mercantil)">📂 Préstamo</button>` : ''}
         <button class="btn btn-info" onclick="cerrarModal(); verTimelineExpediente(${exp.id});">📜 Timeline</button>
         <button class="btn btn-primary" onclick="cerrarModal(); ${editarFn}(${exp.id});">✏️ Editar</button>
     `;

@@ -15,6 +15,8 @@
  *   - Varias búsquedas en una orden: varios tipos de asunto, todos los
  *     tipos, varios órganos o juzgados, y TSJ y PJF mezclados
  *   - Consultar la agenda ("¿qué audiencias tengo esta semana?")
+ *   - Pedir en préstamo un expediente de los juzgados mercantiles de Cancún
+ *     (abre los datos del formulario del TSJ; no envía nada)
  *
  * Si falta información obligatoria, el asistente PREGUNTA por el dato
  * faltante (por voz y en pantalla) y continúa la conversación hasta
@@ -116,6 +118,7 @@
                 'Cambia el juzgado del 88/2024 al Segundo Mercantil de Cancún',
                 'Mueve el 123/2025 a la carpeta del caso García',
                 'Archiva el expediente 88/2024 como concluido',
+                'Pide en préstamo el expediente 123/2025 del primero mercantil de Cancún',
                 'Ábreme los estrados del 456/2025 del primero civil de Cancún… y luego: «regístralo»',
                 'Deshaz lo último'
             ]
@@ -859,7 +862,7 @@
         'crear_expediente', 'editar_expediente', 'archivar_expediente', 'crear_nota',
         'crear_pendiente', 'completar_pendiente', 'consultar_pendientes', 'mover_a_carpeta',
         'abrir_expediente', 'deshacer', 'buscar_local', 'buscar_tsj', 'buscar_pjf',
-        'buscar_varios', 'calcular_laboral', 'navegar', 'responder'
+        'buscar_varios', 'calcular_laboral', 'navegar', 'prestamo_expediente', 'responder'
     ]);
 
     const NO_ENTENDI = 'No entendí qué hacer con eso, así que no hice nada. ¿Me lo pides de otra forma?';
@@ -1185,6 +1188,8 @@
             });
         } else if (accion === 'buscar_local') {
             if (aTexto(p.consulta)) sueltos.push({ referencia: p.consulta });
+        } else if (accion === 'prestamo_expediente') {
+            if (aTexto(p.numero)) sueltos.push({ numero: p.numero, institucion: 'TSJ', organo: p.juzgado });
         }
         // Lo que se refiere a un expediente suyo (o a un grupo), en cualquier acción.
         if (aTexto(p.paraTodosLosDe)) sueltos.push({ grupo: aTexto(p.paraTodosLosDe) });
@@ -1550,6 +1555,7 @@
                 case 'buscar_varios':       mensajeFinal = plan ? ejecutarPlanBusqueda(plan) : await accBuscarVarios(p); break;
                 case 'calcular_laboral':    mensajeFinal = await accCalcularLaboral(p); break;
                 case 'navegar':             mensajeFinal = accNavegar(p); break;
+                case 'prestamo_expediente': mensajeFinal = await accPrestamoExpediente(p); break;
                 default:
                     // Una acción que no existe no hizo nada: decirlo, en vez
                     // del «Listo.» que hacía creer que sí.
@@ -2970,6 +2976,28 @@
         return `Abrí el expediente ${exp.numero || exp.nombre}.`;
     }
 
+    // Préstamo del expediente en el archivo de los juzgados mercantiles de
+    // Cancún: abre la ventana con los datos que pide el formulario del TSJ (que
+    // no se puede llenar ni enviar desde aquí). No guarda ni envía nada.
+    async function accPrestamoExpediente(p) {
+        if (typeof PRESTAMO_EXPEDIENTE === 'undefined') throw new Error('El préstamo de expedientes no está disponible en esta página');
+        let exp = null;
+        if ((p.expedienteId != null && p.expedienteId !== '') || textoLimpio(p.expedienteRef)) {
+            exp = await resolverExpedienteDeParametros(p, 'prestamo_expediente');
+        }
+        const numero = exp ? (exp.numero || '') : textoLimpio(p.numero != null ? String(p.numero) : '');
+        const juzgadoDicho = exp ? (exp.juzgado || '') : textoLimpio(p.juzgado);
+        if (!exp && !numero) throw ErrorAviso('¿De qué expediente? Dime el número y en qué juzgado mercantil de Cancún está.');
+        if (!juzgadoDicho) throw ErrorAviso(`¿En qué juzgado mercantil de Cancún está el ${numero || 'expediente'}?`);
+        const juzgado = PRESTAMO_EXPEDIENTE.juzgadoDePrestamo(exp || juzgadoDicho);
+        if (!juzgado) {
+            throw ErrorAviso(`El préstamo en línea del TSJ es para los juzgados mercantiles de Cancún, y el ${numero || 'expediente'} es de ${juzgadoDicho}. Para otros juzgados no tengo un formulario en línea.`);
+        }
+        cerrarPanel();
+        await PRESTAMO_EXPEDIENTE.abrir({ numero, juzgado, etiqueta: exp ? (exp.numero || exp.nombre) : numero });
+        return `Te dejé los datos del ${numero || 'expediente'} para pedirlo en préstamo: abre el formulario del TSJ desde esa ventana, copia cada dato y envíalo allá.`;
+    }
+
     async function accBuscarLocal(p) {
         const consulta = (p.consulta || p.expedienteRef || '').trim();
         if (!consulta) throw new Error('¿Qué expediente busco?');
@@ -4315,6 +4343,9 @@ CÓMO DECIDIR ENTRE ESTRADOS DEL TSJ Y DEL PJF (importante):
     - Cosas distintas: "agenda la audiencia en el 123/2025 y deja una nota en el 45/2026" → una entrada crear_evento y una crear_nota.
     - Si el título del recordatorio no lo dijo, pregunta UNA vez (faltan_datos=true) en lugar de inventarlo.
     - Para editar o borrar varios EVENTOS usa editar_evento / eliminar_evento (ya aceptan listas), y para varias búsquedas en estrados buscar_varios; ni unas ni otras van dentro de "varias".
+19. "prestamo_expediente": {expedienteId:número o null, expedienteRef:texto o null, numero:texto o null, juzgado:nombre exacto o null} — pedir EN PRÉSTAMO un expediente del archivo de los juzgados mercantiles de Cancún ("pide en préstamo el 123/2025", "solicita el expediente al archivo", "quiero pedir prestado el expediente del primero mercantil"). Solo existe para JUZGADO PRIMERO MERCANTIL CANCUN, JUZGADO SEGUNDO MERCANTIL CANCUN, JUZGADO TERCERO MERCANTIL CANCUN y JUZGADO ORAL MERCANTIL CANCUN.
+    - Si es de su catálogo, usa expedienteId (o expedienteRef). Si no lo tiene registrado, pon numero y juzgado (nombre EXACTO de la lista); si falta el juzgado, pregunta en cuál de esos cuatro está.
+    - La app abre una ventana con los datos que pide el formulario del TSJ y el enlace para abrirlo. NO envía ni guarda nada, así que no se confirma. Nunca digas que ya quedó solicitado: lo envía el usuario en el portal.
 
 CÓMO REFERIRSE A UN EXPEDIENTE (importante):
 - Toda acción que reciba "expedienteId" acepta también "expedienteRef": el texto TAL CUAL lo dijo el usuario para referirse al expediente ("el 123", "lo de Ramírez", "el del juzgado segundo", "123 diagonal 2025").

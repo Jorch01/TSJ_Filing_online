@@ -6547,3 +6547,17 @@ body.con-anuncio-ctx { padding-bottom: 5.5rem; }
 .voz-indexada-fila[data-estado="abierta"] .voz-estado-consulta { color: var(--success); }
 .voz-indexada-fila[data-estado="bloqueada"] .voz-indice { background: var(--urgente-fondo); color: var(--urgente-tinta); }
 .voz-indexada-fila[data-estado="bloqueada"] .voz-estado-consulta { color: var(--danger); }
+
+/* ==================== PRÉSTAMO DE EXPEDIENTES (prestamo-expediente.js) ==================== */
+.prest { display: grid; gap: 0.7rem; min-width: 0; }
+.prest-aviso { margin: 0; font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5; }
+.prest-titulo { margin: 0.4rem 0 0; font-size: 0.95rem; padding-top: 0.6rem; border-top: 1px solid var(--border-color); }
+.prest-fila { display: grid; gap: 0.25rem; min-width: 0; }
+.prest-etiqueta { font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); }
+.prest-control { display: flex; gap: 0.4rem; align-items: center; min-width: 0; }
+.prest-control input, .prest-control select { flex: 1; min-width: 0; }
+.prest-control input[readonly] { background: var(--bg-secondary, #f4f6f5); }
+.prest-copiar { flex: none; }
+.prest-nota { margin: 0; font-size: 0.78rem; color: var(--text-muted); line-height: 1.4; }
+.prest-par { display: grid; grid-template-columns: 2fr 1fr; gap: 0.7rem; }
+@media (max-width: 480px) { .prest-par { grid-template-columns: 1fr; } }
