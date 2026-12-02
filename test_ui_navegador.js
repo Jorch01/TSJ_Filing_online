@@ -7214,7 +7214,10 @@ async function main() {
                 await pausa(200);
                 const pestanas = (sel) => [...document.querySelectorAll(sel)].map(t => t.querySelector('use')?.getAttribute('href'));
                 r.pestanasTSJ = [...document.querySelectorAll('#page-busqueda .pjf-tab')].map(t => t.textContent.trim());
-                r.mismosIconos = JSON.stringify(pestanas('#page-busqueda .pjf-tab')) === JSON.stringify(pestanas('#page-pjf .pjf-tab'));
+                // Las pestañas que tienen los dos, iguales y en el mismo orden. "Listas
+                // de sesión" es solo del PJF: solo los colegiados federales sesionan así.
+                r.mismosIconos = JSON.stringify(pestanas('#page-busqueda .pjf-tab')) === JSON.stringify(pestanas('#page-pjf .pjf-tab:not([data-pjf-tab="sesiones"])'));
+                r.pestanaSoloPJF = !!document.querySelector('#page-pjf .pjf-tab[data-pjf-tab="sesiones"]') && !document.querySelector('#page-busqueda .pjf-tab[data-pjf-tab="sesiones"], #page-busqueda .pjf-tab[onclick*="sesiones"]');
 
                 // Búsqueda: una consulta como la del PJF.
                 cambiarTabTSJ('busqueda');
@@ -7310,6 +7313,7 @@ async function main() {
         igual('tribunales TSJ: tres pestañas como el PJF', tsj.pestanasTSJ,
             ['Búsqueda', 'Expedientes TSJ', 'Análisis IA']);
         igual('tribunales TSJ: con los mismos iconos y orden que las del PJF', tsj.mismosIconos, true);
+        igual('tribunales: «Listas de sesión» es solo del PJF', tsj.pestanaSoloPJF, true);
         igual('tribunales TSJ: la consulta trae el catálogo de juzgados', tsj.juzgadosCargados, true);
         igual('tribunales TSJ: y se filtra escribiendo', tsj.filtraJuzgados, true);
         igual('tribunales TSJ: los botones de la consulta son los del PJF', tsj.botonesPie,
