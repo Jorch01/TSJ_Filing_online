@@ -516,6 +516,13 @@ window.addEventListener('load', () => {
     if (SECCIONES_ENLAZABLES.includes(seccion)) setTimeout(() => navegarA(seccion), 300);
     // La ventana de los estrados laborales (TCA y Juntas) no es una página:
     // se abre sobre Tribunales.
+    // Las listas de sesión de los Tribunales Colegiados: una pestaña del PJF.
+    if (seccion === 'listas-sesion') {
+        setTimeout(() => {
+            navegarA('pjf');
+            if (typeof cambiarTabPJF === 'function') cambiarTabPJF('sesiones');
+        }, 300);
+    }
     if (seccion === 'estrados-laborales') {
         setTimeout(() => {
             navegarA('busqueda');
@@ -10536,6 +10543,9 @@ function cambiarTabPJF(tab) {
         cargarEventosPJF();
     } else if (tab === 'ia') {
         actualizarSelectExpedientesIAPJF();
+    } else if (tab === 'sesiones') {
+        // Listas de sesión de los Tribunales Colegiados (listas-sesion.js).
+        if (typeof LISTAS_SESION !== 'undefined') LISTAS_SESION.mostrar();
     }
 }
 

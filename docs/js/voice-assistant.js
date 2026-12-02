@@ -15,6 +15,8 @@
  *   - Varias búsquedas en una orden: varios tipos de asunto, todos los
  *     tipos, varios órganos o juzgados, y TSJ y PJF mezclados
  *   - Consultar la agenda ("¿qué audiencias tengo esta semana?")
+ *   - Consultar la lista de sesión de un Tribunal Colegiado ("¿qué lista el
+ *     primer colegiado del 27 esta semana?", "¿está listado el 486/2026?")
  *
  * Si falta información obligatoria, el asistente PREGUNTA por el dato
  * faltante (por voz y en pantalla) y continúa la conversación hasta
@@ -153,6 +155,8 @@
                 'Abre el estrado del amparo directo 486/2026 del primer tribunal colegiado del 27 circuito',
                 'Ábreme los estrados del amparo en revisión 12/2026 del segundo colegiado del XXVII circuito',
                 'Busca el amparo directo 486/2026 en los tres colegiados del 27 circuito',
+                '¿Qué lista el primer colegiado del 27 esta semana?',
+                '¿Está listado el amparo directo 486/2026 en el segundo colegiado del 27?',
                 'Busca el amparo directo 100/2026 en los colegiados del 27 y del 28 circuito',
                 'Busca la queja y el amparo directo 486/2026 en el primer colegiado del 27 circuito',
                 'Busca el 55/2026 en todos los tipos de asunto del segundo colegiado del 27 circuito',
@@ -859,7 +863,7 @@
         'crear_expediente', 'editar_expediente', 'archivar_expediente', 'crear_nota',
         'crear_pendiente', 'completar_pendiente', 'consultar_pendientes', 'mover_a_carpeta',
         'abrir_expediente', 'deshacer', 'buscar_local', 'buscar_tsj', 'buscar_pjf',
-        'buscar_varios', 'calcular_laboral', 'navegar', 'responder'
+        'buscar_varios', 'calcular_laboral', 'navegar', 'consultar_lista_sesion', 'responder'
     ]);
 
     const NO_ENTENDI = 'No entendí qué hacer con eso, así que no hice nada. ¿Me lo pides de otra forma?';
@@ -1185,6 +1189,8 @@
             });
         } else if (accion === 'buscar_local') {
             if (aTexto(p.consulta)) sueltos.push({ referencia: p.consulta });
+        } else if (accion === 'consultar_lista_sesion') {
+            if (aTexto(p.numero)) sueltos.push({ numero: p.numero, institucion: 'PJF', organo: p.organismo });
         }
         // Lo que se refiere a un expediente suyo (o a un grupo), en cualquier acción.
         if (aTexto(p.paraTodosLosDe)) sueltos.push({ grupo: aTexto(p.paraTodosLosDe) });
@@ -1550,6 +1556,7 @@
                 case 'buscar_varios':       mensajeFinal = plan ? ejecutarPlanBusqueda(plan) : await accBuscarVarios(p); break;
                 case 'calcular_laboral':    mensajeFinal = await accCalcularLaboral(p); break;
                 case 'navegar':             mensajeFinal = accNavegar(p); break;
+                case 'consultar_lista_sesion': mensajeFinal = await accConsultarListaSesion(p); break;
                 default:
                     // Una acción que no existe no hizo nada: decirlo, en vez
                     // del «Listo.» que hacía creer que sí.
@@ -2970,6 +2977,40 @@
         return `Abrí el expediente ${exp.numero || exp.nombre}.`;
     }
 
+    // La lista de sesión de un Tribunal Colegiado (listas-sesion.js): abre la
+    // pestaña con ese tribunal y periodo, consulta y dice lo que encontró. Las
+    // de los colegiados de Cancún son libres; las de otros circuitos, de
+    // Premium (la pestaña lo explica). No guarda nada.
+    async function accConsultarListaSesion(p) {
+        if (typeof LISTAS_SESION === 'undefined') throw new Error('Las listas de sesión no están disponibles en esta página');
+        if (typeof asegurarCatalogosPJF === 'function') await asegurarCatalogosPJF();
+        const dicho = textoLimpio(p.organismo);
+        let org = null;
+        if (dicho) {
+            org = typeof buscarOrganismoPJF === 'function' ? buscarOrganismoPJF(dicho) : null;
+            if (!org || Number(org.tipoOrganismoId) !== LISTAS_SESION.CONFIG.tipoOrganismoId) {
+                throw ErrorAviso(`No identifiqué el tribunal colegiado "${dicho}". Dímelo como "el primer colegiado del 27 circuito".`);
+            }
+        }
+        const periodo = ['esta', 'dos', 'cuatro'].includes(p.periodo) ? p.periodo : undefined;
+        const numero = textoLimpio(p.numero != null ? String(p.numero) : '');
+        cerrarPanel();
+        const r = await LISTAS_SESION.abrirCon({ organismoId: org ? org.id : undefined, periodo, filtro: p.filtro, buscar: numero });
+        const nombre = org ? org.nombre : 'el tribunal';
+        if (!r) return `Te abrí las listas de sesión de ${nombre}.`;
+        const cuando = LISTAS_SESION.periodoTexto(r.rango);
+        if (numero) {
+            const hay = LISTAS_SESION.filtrar(r.sesiones, numero);
+            if (!hay.length) return `El ${numero} no aparece en la lista de sesión de ${r.nombre} ${cuando}.`;
+            const fechas = [...new Set(hay.map(s => LISTAS_SESION.fechaLarga(s.fechaSesion)))].join(' y ');
+            return `Sí: el ${numero} está listado en ${r.nombre} para el ${fechas.charAt(0).toLowerCase() + fechas.slice(1)}. Te dejé la lista abierta.`;
+        }
+        const total = r.sesiones.length;
+        return total
+            ? `${r.nombre} tiene ${total} ${total === 1 ? 'asunto listado' : 'asuntos listados'} ${cuando}. Te dejé la lista abierta.`
+            : `${r.nombre} no tiene asuntos listados ${cuando}.`;
+    }
+
     async function accBuscarLocal(p) {
         const consulta = (p.consulta || p.expedienteRef || '').trim();
         if (!consulta) throw new Error('¿Qué expediente busco?');
@@ -4315,6 +4356,10 @@ CÓMO DECIDIR ENTRE ESTRADOS DEL TSJ Y DEL PJF (importante):
     - Cosas distintas: "agenda la audiencia en el 123/2025 y deja una nota en el 45/2026" → una entrada crear_evento y una crear_nota.
     - Si el título del recordatorio no lo dijo, pregunta UNA vez (faltan_datos=true) en lugar de inventarlo.
     - Para editar o borrar varios EVENTOS usa editar_evento / eliminar_evento (ya aceptan listas), y para varias búsquedas en estrados buscar_varios; ni unas ni otras van dentro de "varias".
+19. "consultar_lista_sesion": {organismo:texto o null, numero:texto o null, periodo:"esta"|"dos"|"cuatro" o null, filtro:"sesion"|"lista" o null} — LA LISTA DE SESIÓN de un Tribunal Colegiado de Circuito: "¿qué lista el primer colegiado del 27 esta semana?", "ábreme la lista de sesión del segundo colegiado", "¿está listado el amparo directo 486/2026 en el primer colegiado?", "¿cuándo sesionan el 55/2026?".
+    - "organismo": el tribunal TAL CUAL lo diga ("primer colegiado del 27 circuito"); null si no lo dice (se usa el último que eligió). "numero": solo si pregunta por un asunto concreto. "periodo": "esta" (esta semana), "dos" (esta y la próxima, la de siempre) o "cuatro" (las próximas 4 semanas); null si no lo dice.
+    - Es para saber qué se va a SESIONAR (o qué se sesionó): "listado", "lista de sesión", "sesiona", "sesión". Para ver los acuerdos o estrados de un expediente es buscar_pjf, no esta.
+    - Las listas de los tres colegiados de Cancún (27º circuito) son gratis; las de otros circuitos, de Premium: la app se lo explica al usuario. No pidas confirmación: no cambia nada.
 
 CÓMO REFERIRSE A UN EXPEDIENTE (importante):
 - Toda acción que reciba "expedienteId" acepta también "expedienteRef": el texto TAL CUAL lo dijo el usuario para referirse al expediente ("el 123", "lo de Ramírez", "el del juzgado segundo", "123 diagonal 2025").
