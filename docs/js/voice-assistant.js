@@ -2999,16 +2999,22 @@
         const nombre = org ? org.nombre : 'el tribunal';
         if (!r) return `Te abrí las listas de sesión de ${nombre}.`;
         const cuando = LISTAS_SESION.periodoTexto(r.rango);
+        // Si el PJF no contestó, no se puede afirmar que algo «no aparece».
+        const incompleta = r.completo === false;
+        if (incompleta && !r.sesiones.length) {
+            throw ErrorAviso(`El sistema del Poder Judicial de la Federación no respondió y no pude leer la lista de sesión de ${r.nombre}. Vuelve a intentarlo en unos minutos.`);
+        }
+        const aviso = incompleta ? ' Ojo: no se pudieron leer todas las listas del periodo.' : '';
         if (numero) {
             const hay = LISTAS_SESION.filtrar(r.sesiones, numero);
-            if (!hay.length) return `El ${numero} no aparece en la lista de sesión de ${r.nombre} ${cuando}.`;
+            if (!hay.length) return `El ${numero} no aparece en ${incompleta ? 'lo que pude leer de ' : ''}la lista de sesión de ${r.nombre} ${cuando}.` + aviso;
             const fechas = [...new Set(hay.map(s => LISTAS_SESION.fechaLarga(s.fechaSesion)))].join(' y ');
             return `Sí: el ${numero} está listado en ${r.nombre} para el ${fechas.charAt(0).toLowerCase() + fechas.slice(1)}. Te dejé la lista abierta.`;
         }
         const total = r.sesiones.length;
-        return total
+        return (total
             ? `${r.nombre} tiene ${total} ${total === 1 ? 'asunto listado' : 'asuntos listados'} ${cuando}. Te dejé la lista abierta.`
-            : `${r.nombre} no tiene asuntos listados ${cuando}.`;
+            : `${r.nombre} no tiene asuntos listados ${cuando}.`) + aviso;
     }
 
     async function accBuscarLocal(p) {

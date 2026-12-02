@@ -155,7 +155,8 @@ async function asistente(p, opciones) {
                 llamadas.push(d);
                 if (opciones && opciones.sinResultado) return null;
                 return { sesiones: opciones && opciones.sesiones ? opciones.sesiones : SESIONES.map(x => Object.assign({}, x, { fechaSesion: '2026-12-03' })),
-                    nombre: TCC1.nombre, rango: { desde: '2026-11-30', hasta: '2026-12-11' } };
+                    nombre: TCC1.nombre, rango: { desde: '2026-11-30', hasta: '2026-12-11' },
+                    ...(opciones && opciones.incompleta ? { completo: false, sinRespuesta: true } : {}) };
             }
         })
     };
@@ -198,10 +199,36 @@ async function asistente(p, opciones) {
         const r = await asistente({ organismo: 'primer colegiado' }, { sesiones: [] });
         verificar('asistente: sin asuntos listados, lo dice', /no tiene asuntos listados/.test(r.mensaje), r.mensaje);
     }
+    {
+        // SISE no contestó: no hay lista que leer, y decir «no tiene asuntos
+        // listados» sería falso.
+        const r = await asistente({ organismo: 'primer colegiado' }, { sesiones: [], incompleta: true });
+        verificar('asistente: si el PJF no contestó, lo dice como aviso, sin afirmar que no hay asuntos',
+            !r.mensaje && !!r.error && r.error._esAviso && /no respondió y no pude leer la lista de sesión de Primer Tribunal Colegiado/.test(r.error.message) && /Vuelve a intentarlo/.test(r.error.message),
+            (r.error && r.error.message) || r.mensaje);
+        const n = await asistente({ organismo: 'primer colegiado', numero: '999/2026' }, { sesiones: [], incompleta: true });
+        verificar('asistente: ni que un número «no aparece»', !!n.error && n.error._esAviso && !/no aparece/.test(n.error.message), (n.error && n.error.message) || n.mensaje);
+    }
+    {
+        const r = await asistente({ organismo: 'primer colegiado', numero: '999/2026' }, { incompleta: true });
+        verificar('asistente: con la lista a medias, «no aparece en lo que pude leer» y advierte que faltaron listas',
+            /El 999\/2026 no aparece en lo que pude leer de la lista de sesión/.test(r.mensaje) && /no se pudieron leer todas las listas del periodo/.test(r.mensaje), r.mensaje);
+        const t = await asistente({ organismo: 'primer colegiado' }, { incompleta: true });
+        verificar('asistente: y al contar los asuntos también lo advierte', /tiene 41 asuntos listados/.test(t.mensaje) && /no se pudieron leer todas las listas/.test(t.mensaje), t.mensaje);
+    }
     verificar('asistente: la acción existe y el modelo la conoce', /'consultar_lista_sesion', 'responder'/.test(VOZ) && /case 'consultar_lista_sesion': mensajeFinal = await accConsultarListaSesion\(p\)/.test(VOZ) && /19\. "consultar_lista_sesion"/.test(VOZ));
     verificar('asistente: el modelo distingue la lista de sesión de los estrados (buscar_pjf)', /Para ver los acuerdos o estrados de un expediente es buscar_pjf, no esta/.test(VOZ));
     verificar('asistente: no pide confirmación (no cambia nada)', !/ACCIONES_MUTANTES = new Set\(\[[^\]]*consultar_lista_sesion/.test(VOZ));
     verificar('asistente: el contexto reciente recuerda el número y el tribunal', /accion === 'consultar_lista_sesion'\) \{\s*if \(aTexto\(p\.numero\)\) sueltos\.push\(\{ numero: p\.numero, institucion: 'PJF', organo: p\.organismo \}\)/.test(VOZ));
+
+    // ---------- Cuando el PJF no contesta ----------
+    const APP_LISTAS = leer('docs/js/listas-sesion.js');
+    const PROXY = leer('docs/proxy/impi-proxy-worker.js');
+    const presupuesto = Number(/presupuestoMs: (\d+)/.exec(PROXY)[1]);
+    verificar('la app espera un minuto como mucho, más de lo que tarda el proxy en rendirse', L.CONFIG.esperaMs <= 60000 && L.CONFIG.esperaMs >= presupuesto + 10000, L.CONFIG.esperaMs + ' vs ' + presupuesto);
+    verificar('sin nada leído no pinta «Sin asuntos listados»: avisa que el PJF no respondió y ofrece intentar de nuevo',
+        /if \(!actual\.completo && !total\) \{\s*pintarAviso\(actual\.sinRespuesta[\s\S]{0,400}no respondió a tiempo[\s\S]{0,400}, true\);\s*return;/.test(APP_LISTAS));
+    verificar('una lista a medias también ofrece «Intentar de nuevo»', /Lo que ves puede estar incompleto\. <button type="button" class="btn btn-sm btn-secondary" data-lses-reintentar>/.test(APP_LISTAS));
 
     // ---------- Guía y recorrido ----------
     const guia = leer('sesiones-tribunales-colegiados-quintana-roo/index.html');

@@ -3185,6 +3185,14 @@ async function probarSesionesPJF(navegador) {
         if (modo === 'caido' && exp.startsWith('1319:')) {
             return r.fulfill({ status: 502, contentType: 'application/json', headers: cabeceras, body: JSON.stringify({ error: 'SISE no respondió' }) });
         }
+        if (modo === 'callado') {
+            // SISE no contesta: el proxy se rinde y lo dice (sin leer ninguna lista).
+            return r.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', headers: cabeceras, body: JSON.stringify({
+                version: 3, modo: 'expedientes', desde: u.searchParams.get('desde'), hasta: u.searchParams.get('hasta'), filtro: 'sesion', cache: false, completo: false, sesiones: [],
+                errores: [{ etapa: 'calendario', organismoId: exp.split(':')[0], mes: u.searchParams.get('desde').slice(0, 7), mensaje: 'SISE no respondió en 15 segundos', nota: 'No se revisaron los días de ese mes', sinRespuesta: true }],
+                resumen: { organismos: 1, expedientes: 1, listasConsultadas: 0, listasFallidas: 0, llamadas: 1, sinRespuesta: 1 }
+            }) });
+        }
         const sesiones = [];
         if (modo !== 'vacio' && exp.includes('1319:16/2026~*')) {
             // Un expediente sin tipo de asunto: el proxy lo encuentra por número.
@@ -3403,6 +3411,18 @@ async function probarSesionesPJF(navegador) {
         verificar('sesiones PJF: y lo que sí se revisó se muestra igual', t.filas === 1 && t.texto.includes('Amparo Directo 677/2023'));
         verificar('sesiones PJF: sin afirmar que no hay asuntos listados', !/Sin asuntos listados/.test(t.texto));
         igual('sesiones PJF: ni dar por "sin sesión" los asuntos del tribunal que no se pudo revisar', await sin(), null);
+
+        // SISE no contesta: con el primer tribunal ya se sabe; el segundo no
+        // se pregunta (sería otra espera) y queda para «Reintentar».
+        modo = 'callado';
+        antes = pedidas.length;
+        await page.click('#sesiones-pjf-actualizar');
+        await pausa(1500);
+        t = await tarjeta();
+        igual('sesiones PJF: si SISE no contesta, no se sigue preguntando por los demás tribunales', pedidas.length - antes, 1);
+        verificar('sesiones PJF: y lo dice, con «Reintentar» y sin afirmar que no hay asuntos',
+            /No se pudieron revisar todas las listas/.test(t.texto) && /no respondió a tiempo/.test(t.texto) && /no se consultó porque el sistema del PJF no está respondiendo/.test(t.texto) &&
+            t.texto.includes(TCC3) && !/Sin asuntos listados/.test(t.texto) && await page.locator('#sesiones-pjf-cuerpo [data-sesiones-reintentar]').count() === 1, t.texto);
 
         modo = 'listado';
         antes = pedidas.length;
@@ -4158,11 +4178,20 @@ async function probarListasDeSesion(navegador) {
     await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); localStorage.setItem('voz_tts_activado', '0'); } catch (e) {} });
     const pedidas = [];
     let forzar402 = false;
+    let siseCallado = false;
     await contexto.route(/\/api\/sesiones\?/, (ruta) => {
         const u = new URL(ruta.request().url());
         const pase = ruta.request().headers()['x-tsj-cuota'] || '';
         const org = u.searchParams.get('lista');
-        pedidas.push({ org, pase, exp: u.searchParams.get('exp') });
+        pedidas.push({ org, pase, exp: u.searchParams.get('exp'), refresh: u.searchParams.get('refresh') });
+        if (org === '944' && siseCallado) {
+            // Lo que responde el proxy cuando SISE no contesta y se rinde.
+            return ruta.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Object.assign(JSON.parse(respuesta('944', [])), {
+                completo: false,
+                errores: [{ etapa: 'calendario', organismoId: '944', mes: hoyISO.slice(0, 7), mensaje: 'SISE no respondió en 15 segundos', nota: 'No se revisaron los días de ese mes', sinRespuesta: true }],
+                resumen: { organismos: 1, expedientes: 0, listasConsultadas: 0, listasFallidas: 0, llamadas: 1, sinRespuesta: 1 }
+            })) });
+        }
         if (org === '462') return ruta.fulfill({ status: 200, contentType: 'application/json', body: respuesta('462', filas) });
         if (org === '1319') return ruta.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'SISE no responde' }) });
         if (org === '1535') {
@@ -4230,6 +4259,22 @@ async function probarListasDeSesion(navegador) {
         await page.waitForTimeout(800);
         verificar('listas: si el proxy dice que no hay Premium (402), lo dice', (await page.locator('[data-lses-premium]').count()) === 1);
         await page.evaluate(() => { estadoPremium.activo = false; });
+
+        // SISE no contestó y el proxy se rindió: ni «Sin asuntos listados» ni
+        // una lista vacía, sino el aviso y «Intentar de nuevo».
+        siseCallado = true;
+        await page.selectOption('#lses-tribunal', '944');
+        await page.waitForTimeout(800);
+        const callado = await page.textContent('#lses-resultado');
+        verificar('listas: si SISE no contestó, lo dice en vez de «Sin asuntos listados»',
+            /no respondió a tiempo/.test(callado) && !/Sin asuntos listados/.test(callado) && (await page.locator('.lses-fila').count()) === 0, callado);
+        siseCallado = false;
+        const antesDeReintentar = pedidas.length;
+        await page.click('[data-lses-reintentar]');
+        await page.waitForSelector('.lses-resumen', { timeout: 8000 });
+        igual('listas: «Intentar de nuevo» vuelve a preguntar, sin lo recordado, y ya muestra la lista',
+            [pedidas.length - antesDeReintentar, pedidas[pedidas.length - 1].org, pedidas[pedidas.length - 1].refresh, /Sin asuntos listados/.test(await page.textContent('.lses-resumen'))],
+            [1, '944', '1', true]);
 
         await page.selectOption('#lses-tribunal', '1319');
         await page.waitForTimeout(800);

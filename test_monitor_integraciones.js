@@ -24,6 +24,9 @@
 
 const fs = require('fs');
 const path = require('path');
+// El modelo de Gemini por defecto de la app, leído de su código: las pruebas no
+// deben romperse cada vez que se actualiza.
+const POR_DEFECTO = /const GEMINI_MODELO_POR_DEFECTO\s*=\s*'([^']+)'/.exec(require('fs').readFileSync(require('path').join(__dirname, 'docs', 'js', 'app.js'), 'utf8'))[1];
 const crypto = require('crypto');
 
 const M = require('./herramientas/monitor-integraciones.js');
@@ -69,7 +72,7 @@ function internet(rompe, bitacora) {
         if (h === 'www.dgej.cjf.gob.mx') return HTML('vercaptura');
         if (h === 'script.google.com') return JSON_({ valido: false, mensaje: 'Código no encontrado' });
         if (h === 'generativelanguage.googleapis.com') {
-            if (u.pathname.endsWith('/models')) return JSON_({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] });
+            if (u.pathname.endsWith('/models')) return JSON_({ models: [{ name: 'models/' + POR_DEFECTO, supportedGenerationMethods: ['generateContent'] }] });
             return JSON_({ candidates: [{ content: { parts: [{ text: 'listo' }] } }] });
         }
         if (h === 'throbbing-scene-1c2b.enlilh.workers.dev') {
@@ -195,7 +198,7 @@ const estados = (r) => Object.fromEntries(r.chequeos.map(c => [c.id, c.estado]))
     {
         const probados = [];
         r = await con((u) => {
-            if (u.endsWith('/models?pageSize=200')) return JSON_({ models: ['gemini-2.5-flash', 'gemini-9.0-flash', 'gemini-8.0-flash', 'gemini-9.0-flash-preview-tts']
+            if (u.endsWith('/models?pageSize=200')) return JSON_({ models: [POR_DEFECTO, 'gemini-9.0-flash', 'gemini-8.0-flash', 'gemini-9.0-flash-preview-tts']
                 .map(n => ({ name: 'models/' + n, supportedGenerationMethods: ['generateContent'] })) });
             const m = /models\/([^:]+):generateContent/.exec(u);
             if (m) { probados.push(m[1]); if (m[1] !== 'gemini-8.0-flash') return JSON_({ error: { message: 'This model is no longer available to new users.' } }, 404); }
@@ -203,8 +206,12 @@ const estados = (r) => Object.fromEntries(r.chequeos.map(c => [c.id, c.estado]))
         });
         verificar('el modelo por defecto aparece en la lista pero ya no responde → prueba los demás como la app y avisa',
             por(r, 'gemini').estado === 'aviso' && /gemini-8\.0-flash/.test(por(r, 'gemini').detalle), por(r, 'gemini').detalle);
-        igual('en el orden de la app: el de la app, luego el más nuevo, sin el de voz', probados.slice(0, 3), ['gemini-2.5-flash', 'gemini-9.0-flash', 'gemini-8.0-flash']);
+        igual('en el orden de la app: el de la app, luego el más nuevo, sin el de voz', probados.slice(0, 3), [POR_DEFECTO, 'gemini-9.0-flash', 'gemini-8.0-flash']);
     }
+
+    verificar('la lista de modelos de Configuración arranca con el mismo predeterminado que el código',
+        new RegExp('<select id="ia-modelo"[^>]*>\\s*<option value="' + POR_DEFECTO.replace(/\./g, '\\.') + '"').test(fs.readFileSync(path.join(__dirname, 'docs', 'index.html'), 'utf8')), POR_DEFECTO);
+    verificar('el predeterminado ya no es gemini-2.5-flash (Google dejó de ofrecerlo)', POR_DEFECTO !== 'gemini-2.5-flash');
 
     console.log('\n── Reintentos');
     let intentos = 0;

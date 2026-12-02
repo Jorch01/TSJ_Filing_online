@@ -49,8 +49,9 @@
         tipoCuota: 'sesiones',
         cabeceraPase: 'X-TSJ-Cuota',
         horasEnMemoria: 6,
-        // La primera consulta de un tribunal puede tardar: varias llamadas a SISE.
-        esperaMs: 120000
+        // El proxy se rinde a los 40 segundos si SISE no contesta (y avisa);
+        // esto es solo por si se cuelga la conexión.
+        esperaMs: 60000
     };
 
     // ==================== MOTOR ====================
@@ -401,7 +402,7 @@
         if (!libre && !esPremium()) { actual = null; pintarPremium(); return null; }
 
         $('lses-resultado').innerHTML = '<div class="lses-cargando"><span class="loading-spinner"></span> Consultando la lista de ' + esc(nombre) + ' ' + esc(periodoTexto(rango)) +
-            '… La primera consulta de un tribunal puede tardar un minuto.</div>';
+            '… La primera consulta de un tribunal puede tardar unos segundos.</div>';
         $('lses-consultar').disabled = true;
         try {
             const pase = await pedirPase(libre);
@@ -424,7 +425,13 @@
                 pintarAviso((datos && datos.error) || 'No pude traer la lista en este momento. Vuelve a intentarlo en unos minutos.', true);
                 return null;
             }
-            const resultado = { sesiones: datos.sesiones || [], completo: !!datos.completo, errores: (datos.errores || []).length, generado: datos.generado };
+            const errores = Array.isArray(datos.errores) ? datos.errores : [];
+            const resultado = {
+                sesiones: datos.sesiones || [], completo: !!datos.completo, errores: errores.length,
+                // SISE no contestó (el proxy se rindió): no es que no haya asuntos.
+                sinRespuesta: errores.some(x => x && x.sinRespuesta),
+                generado: datos.generado
+            };
             if (resultado.completo) guardarMemoria(clave, resultado);
             actual = Object.assign({}, resultado, { organismoId: e.organismoId, nombre, rango, filtro: e.filtro });
             try { if (typeof medir === 'function') medir('lista_sesion', { origen: libre ? 'cancun' : 'otros' }); } catch (err) { /* medir no rompe nada */ }
@@ -433,7 +440,7 @@
         } catch (err) {
             if (miTurno !== turno) return null;
             pintarAviso(err && err.name === 'AbortError'
-                ? 'El Poder Judicial de la Federación tardó demasiado en responder. Vuelve a intentarlo.'
+                ? 'El sistema del Poder Judicial de la Federación (SISE) tardó demasiado en responder. Suele ser pasajero: vuelve a intentarlo en unos minutos.'
                 : 'No pude conectarme para traer la lista. Revisa tu conexión y vuelve a intentarlo.', true);
             return null;
         } finally {
@@ -448,11 +455,22 @@
         try { expedientesPropios = typeof obtenerExpedientes === 'function' ? await obtenerExpedientes() : []; } catch (e) { expedientesPropios = []; }
         tiposPorId = (await catalogo()).tipos;
         const total = actual.sesiones.length;
+        // Sin nada leído, «Sin asuntos listados» sería falso: lo que pasó es
+        // que el PJF no contestó.
+        if (!actual.completo && !total) {
+            pintarAviso(actual.sinRespuesta
+                ? 'El sistema del Poder Judicial de la Federación (SISE) no respondió a tiempo y no pude leer la lista de ' + actual.nombre + '. Suele ser pasajero: vuelve a intentarlo en unos minutos.'
+                : 'No pude leer la lista de ' + actual.nombre + ': el sistema del Poder Judicial de la Federación (SISE) falló. Vuelve a intentarlo en unos minutos.', true);
+            return;
+        }
         $('lses-resultado').innerHTML =
             '<div class="lses-resumen"><strong>' + (total ? total + (total === 1 ? ' asunto listado' : ' asuntos listados') : 'Sin asuntos listados') + '</strong> ' +
                 esc(periodoTexto(actual.rango)) + ' · ' + esc(actual.nombre) +
                 (actual.filtro === 'lista' ? ' · por día de publicación' : '') + '</div>' +
-            (!actual.completo ? '<p class="lses-aviso">No se pudieron leer todas las listas del periodo (' + actual.errores + '). Lo que ves puede estar incompleto: vuelve a consultar en unos minutos.</p>' : '') +
+            (!actual.completo ? '<p class="lses-aviso">' + (actual.sinRespuesta
+                ? 'El sistema del PJF (SISE) dejó de responder y no se pudieron leer todas las listas del periodo.'
+                : 'No se pudieron leer todas las listas del periodo (' + actual.errores + ').') +
+                ' Lo que ves puede estar incompleto. <button type="button" class="btn btn-sm btn-secondary" data-lses-reintentar>Intentar de nuevo</button></p>' : '') +
             (total ? '<input type="search" id="lses-buscar" class="lses-buscar" placeholder="Buscar en la lista: número, tipo de asunto, ponente, autoridad…" aria-label="Buscar en la lista de sesión">' : '') +
             '<div id="lses-lista"></div>';
         if (buscar && $('lses-buscar')) $('lses-buscar').value = buscar;

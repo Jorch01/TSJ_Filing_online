@@ -33,7 +33,7 @@
 
 // Sirve para confirmar, desde /health, que el worker publicado es el esperado.
 // Actualízala cuando el cambio valga la pena verificar tras desplegar.
-const WORKER_VERSION = '2026-12-02-listas-sesion';
+const WORKER_VERSION = '2026-12-02-sise-rapido';
 
 const ALLOWED_ORIGINS = [
     'https://jorch01.github.io',
@@ -2456,10 +2456,17 @@ async function handleMarcanetFullDetail(request, opciones = {}) {
 // día, por tribunal y por tipo de sesión, y no manda cabeceras CORS (por eso
 // se consulta desde aquí y no desde el navegador). Para no pedir todos los
 // días se pregunta antes al calendario del mes qué días tienen sesión; si el
-// calendario falla, se piden todos los días hábiles.
+// calendario falla, se piden todos los días hábiles (salvo que SISE no
+// conteste: ver abajo).
 //
 // Una llamada que falla no tumba la respuesta: va en "errores", y "completo"
 // dice si se pudo revisar todo. Solo una respuesta completa se recuerda.
+//
+// Cuando SISE no contesta, la consulta se rinde pronto en vez de colgarse
+// minutos: cada llamada espera como mucho timeoutMs y la consulta entera
+// presupuestoMs; una llamada sin respuesta no se reintenta, y tras
+// maxSinRespuesta ya no se le pide nada más. Lo que no se pidió va a
+// "errores" con sinRespuesta: true, y la app ofrece intentar de nuevo.
 //
 // Es una función de Premium, con 2 consultas de prueba para quien no lo
 // tiene: con las cuotas activas (KV CUOTAS y el secreto CUOTA_SECRETO) la ruta
@@ -2486,8 +2493,10 @@ const SESIONES = {
     maxDias: 28,
     concurrencia: 3,
     pausaMs: 250,
-    timeoutMs: 20000,
+    timeoutMs: 15000,
     reintentos: 1,
+    presupuestoMs: 40000,
+    maxSinRespuesta: 2,
     // El plan gratuito de Cloudflare permite 50 subpeticiones por consulta, y
     // leer y guardar en el KV también cuentan. Por eso la app pregunta
     // tribunal por tribunal.
@@ -2757,6 +2766,25 @@ function sesCoincidencias(registros, expedientes) {
 
 // ---------- Llamadas a SISE ----------
 
+/** Un error de "SISE no contestó": la consulta no lo reintenta ni lo rodea. */
+function sesSinRespuesta(mensaje) {
+    const e = new Error(mensaje);
+    e.sinRespuesta = true;
+    return e;
+}
+
+/**
+ * Por qué ya no vale la pena pedirle nada más a SISE en esta consulta, o ''.
+ * deps.cuenta.limite (opcional) es la hora, según deps.ahora(), en que se
+ * acaba el tiempo de la consulta.
+ */
+function sesMotivoParaNoPedir(deps) {
+    const cuenta = deps.cuenta || {};
+    if ((cuenta.sinRespuesta || 0) >= SESIONES.maxSinRespuesta) return 'SISE dejó de responder';
+    if (cuenta.limite && deps.ahora && deps.ahora() >= cuenta.limite) return 'se acabó el tiempo de la consulta';
+    return '';
+}
+
 /**
  * Un POST a SISE con su tiempo de espera y su reintento. `pares` son los
  * [Item, Valor] del cuerpo, en el orden en que los manda el portal.
@@ -2765,13 +2793,20 @@ async function sesPedir(ruta, pares, deps) {
     const cuerpo = JSON.stringify(pares.map(([item, valor]) => ({ Item: item, Valor: String(valor) })));
     let ultimo;
     for (let intento = 0; intento <= SESIONES.reintentos; intento++) {
+        const motivo = sesMotivoParaNoPedir(deps);
+        // Si lo que se iba a hacer era el reintento, cuenta el error de verdad.
+        if (motivo) throw ultimo || sesSinRespuesta('No se consultó: ' + motivo);
         if (deps.cuenta.hechas >= SESIONES.maxLlamadas) {
             throw new Error('No se consultó: se alcanzó el máximo de llamadas a SISE por consulta');
         }
         deps.cuenta.hechas++;
         if (intento > 0) await deps.esperar(SESIONES.pausaMs * 2);
+        // Nunca más de lo que le queda a la consulta.
+        const espera = deps.cuenta.limite && deps.ahora
+            ? Math.max(1, Math.min(SESIONES.timeoutMs, deps.cuenta.limite - deps.ahora()))
+            : SESIONES.timeoutMs;
         const control = new AbortController();
-        const reloj = setTimeout(() => control.abort(), SESIONES.timeoutMs);
+        const reloj = setTimeout(() => control.abort(), espera);
         try {
             const resp = await deps.fetch(SESIONES.base + ruta, {
                 method: 'POST',
@@ -2791,9 +2826,13 @@ async function sesPedir(ruta, pares, deps) {
             }
             return await resp.text();
         } catch (e) {
-            ultimo = control.signal.aborted
-                ? new Error('SISE no respondió en ' + (SESIONES.timeoutMs / 1000) + ' segundos')
-                : e;
+            // Sin respuesta no se reintenta: si SISE está colgado, otra
+            // llamada solo duplica la espera.
+            if (control.signal.aborted) {
+                deps.cuenta.sinRespuesta = (deps.cuenta.sinRespuesta || 0) + 1;
+                throw sesSinRespuesta('SISE no respondió en ' + (Math.round(espera / 10) / 100) + ' segundos');
+            }
+            ultimo = e;
         } finally {
             clearTimeout(reloj);
         }
@@ -2807,7 +2846,8 @@ async function sesEnTandas(tareas, deps) {
     const obrero = async () => {
         while (siguiente < tareas.length) {
             await tareas[siguiente++]();
-            if (siguiente < tareas.length) await deps.esperar(SESIONES.pausaMs);
+            // Si ya no se le va a pedir nada a SISE, lo que queda se descarta sin pausas.
+            if (siguiente < tareas.length && !sesMotivoParaNoPedir(deps)) await deps.esperar(SESIONES.pausaMs);
         }
     };
     await Promise.all(Array.from({ length: Math.min(SESIONES.concurrencia, tareas.length) }, obrero));
@@ -2839,12 +2879,16 @@ async function sesConsultar(consulta, deps) {
                         .forEach(d => diasDe.get(org).add(d));
                 } catch (e) {
                     // Sin calendario no se sabe qué días hay sesión: se piden
-                    // todos los hábiles de ese mes.
-                    habiles.filter(d => d.slice(0, 7) === mes.clave).forEach(d => diasDe.get(org).add(d));
+                    // todos los hábiles de ese mes. Salvo si SISE no contestó:
+                    // pedirle veinte listas más solo alargaría la espera, y
+                    // ese mes queda sin revisar.
+                    const sinRespuesta = !!(e && e.sinRespuesta);
+                    if (!sinRespuesta) habiles.filter(d => d.slice(0, 7) === mes.clave).forEach(d => diasDe.get(org).add(d));
                     errores.push({
                         etapa: 'calendario', organismoId: org, mes: mes.clave,
                         mensaje: (e && e.message) || String(e),
-                        nota: 'Se consultaron todos los días hábiles del mes'
+                        nota: sinRespuesta ? 'No se revisaron los días de ese mes' : 'Se consultaron todos los días hábiles del mes',
+                        ...(sinRespuesta ? { sinRespuesta: true } : {})
                     });
                 }
             });
@@ -2895,7 +2939,8 @@ async function sesConsultar(consulta, deps) {
         } catch (e) {
             errores.push({
                 etapa: 'reporte', organismoId: org, fecha: dia, tipoSesion: SESIONES.tiposSesion[tipo],
-                mensaje: (e && e.message) || String(e)
+                mensaje: (e && e.message) || String(e),
+                ...(e && e.sinRespuesta ? { sinRespuesta: true } : {})
             });
         }
     }), deps);
@@ -2904,18 +2949,21 @@ async function sesConsultar(consulta, deps) {
         .localeCompare(b.fechaSesion + '|' + b.organismoId + '|' + b.expediente));
 
     const fallidas = errores.filter(e => e.etapa === 'reporte').length;
+    const mesesSinRevisar = errores.filter(e => e.etapa === 'calendario' && e.sinRespuesta).length;
     return {
         sesiones,
         errores,
-        // El calendario caído no deja huecos (se piden todos los días); una
-        // lista que no se pudo leer, sí.
-        completo: fallidas === 0,
+        // El calendario caído no deja huecos (se piden todos los días), salvo
+        // si SISE no contestó; una lista que no se pudo leer, sí.
+        completo: fallidas === 0 && mesesSinRevisar === 0,
         resumen: {
             organismos: porOrganismo.size,
             expedientes: [...porOrganismo.values()].reduce((n, lista) => n + lista.length, 0),
             listasConsultadas: pendientes.length,
             listasFallidas: fallidas,
-            llamadas: deps.cuenta.hechas
+            llamadas: deps.cuenta.hechas,
+            // Llamadas que SISE no contestó a tiempo.
+            sinRespuesta: deps.cuenta.sinRespuesta || 0
         }
     };
 }
@@ -3002,9 +3050,10 @@ async function atenderSesiones(url, env, deps) {
         return { status: 429, datos: { error: 'Demasiadas consultas seguidas. Espera unos minutos y vuelve a intentarlo.' } };
     }
 
+    // El tiempo de la consulta corre desde que llegó la petición.
     const resultado = await sesConsultar(
         { porOrganismo: pedidos.porOrganismo, desde, hasta, filtro, todo: !!lista },
-        { fetch: deps.fetch, esperar: deps.esperar, cuenta: { hechas: 0 } });
+        { fetch: deps.fetch, esperar: deps.esperar, ahora: deps.ahora, cuenta: { hechas: 0, sinRespuesta: 0, limite: ahora + SESIONES.presupuestoMs } });
     const datos = {
         // La app mira esto para saber qué entiende el proxy publicado: desde
         // la 2, "~tipo de asunto"; desde la 3, la lista completa (?lista=).
