@@ -153,7 +153,8 @@ function kv() {
     let sesion;
     {
         const h = await json(await pedir('/health'));
-        igual('la versión nueva del worker', h.version, '2026-11-22-logotipo-marcia');
+        // Las versiones empiezan con su fecha: la del logotipo, o una posterior.
+        verificar('el worker es la versión del logotipo o una posterior', String(h.version) >= '2026-11-22-logotipo-marcia', h.version);
         verificar('anuncia la búsqueda por logotipo', h.services.includes('marcia-logotipo'), JSON.stringify(h.services));
         const r = await pedir('/marcia/csrf');
         const d = await json(r);

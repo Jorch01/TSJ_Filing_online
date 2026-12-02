@@ -4136,6 +4136,111 @@ async function probarAsistenteEncadenado(navegador) {
 }
 
 /**
+ * Listas de sesión de los Tribunales Colegiados (pestaña del apartado PJF):
+ * las de los tres colegiados de Cancún son libres; las de otros circuitos, de
+ * Premium. El proxy se simula con la lista real de SISE de test_fixtures/.
+ */
+async function probarListasDeSesion(navegador) {
+    console.log('\nListas de sesión de los Tribunales Colegiados');
+    const vm = require('vm');
+    const W = fs.readFileSync(path.join(RAIZ, 'proxy', 'impi-proxy-worker.js'), 'utf8');
+    const seccion = W.slice(W.indexOf('// ==================== SESIONES SISE (INICIO)'), W.indexOf('// ==================== SESIONES SISE (FIN)'));
+    const C = { URL, setTimeout, clearTimeout, AbortController, sha256Hex: async (t) => t };
+    vm.createContext(C);
+    vm.runInContext(seccion + ';this.leer = sesParsearReporte;', C);
+    const hoyISO = new Date().toISOString().slice(0, 10);
+    const filas = C.leer(fs.readFileSync(path.join(RAIZ, '..', 'test_fixtures', 'sise_reporte_462_sesion_2026-11-12.html'), 'utf8'))
+        .map(r => Object.assign({}, r, { organismoId: '462', fechaSesion: hoyISO, tipoSesion: 'Ordinaria', coincidencia: null }));
+    const respuesta = (org, sesiones) => JSON.stringify({ version: 3, modo: 'lista', organismoId: org, desde: hoyISO, hasta: hoyISO, filtro: 'sesion',
+        generado: new Date().toISOString(), cache: false, completo: true, sesiones, errores: [], resumen: {} });
+
+    const contexto = await navegador.newContext({ viewport: { width: 1280, height: 900 } });
+    await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); localStorage.setItem('voz_tts_activado', '0'); } catch (e) {} });
+    const pedidas = [];
+    let forzar402 = false;
+    await contexto.route(/\/api\/sesiones\?/, (ruta) => {
+        const u = new URL(ruta.request().url());
+        const pase = ruta.request().headers()['x-tsj-cuota'] || '';
+        const org = u.searchParams.get('lista');
+        pedidas.push({ org, pase, exp: u.searchParams.get('exp') });
+        if (org === '462') return ruta.fulfill({ status: 200, contentType: 'application/json', body: respuesta('462', filas) });
+        if (org === '1319') return ruta.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'SISE no responde' }) });
+        if (org === '1535') {
+            if (forzar402 || pase !== 'PASE-PREMIUM') return ruta.fulfill({ status: 402, contentType: 'application/json', body: JSON.stringify({ error: 'Premium', premium: true }) });
+            return ruta.fulfill({ status: 200, contentType: 'application/json', body: respuesta('1535', filas.slice(0, 2).map(x => Object.assign({}, x, { organismoId: '1535' }))) });
+        }
+        return ruta.fulfill({ status: 200, contentType: 'application/json', body: respuesta(org, []) });
+    });
+    const page = await contexto.newPage();
+    const errores = [];
+    page.on('pageerror', e => errores.push(e.message));
+    try {
+        await page.goto(`http://localhost:${PUERTO}/index.html`, { waitUntil: 'load' });
+        await page.waitForFunction(() => typeof crearExpedienteCore === 'function' && typeof db !== 'undefined' && !!db && typeof LISTAS_SESION !== 'undefined', { timeout: 15000 });
+        await page.waitForTimeout(600);
+        await page.evaluate(async () => {
+            await crearExpedienteCore({ institucion: 'PJF', numero: '677/2023', juzgado: 'Primer Tribunal Colegiado del Vigésimo Séptimo Circuito', pjfOrgId: '462', pjfTipoAsunto: '10' });
+            navegarA('pjf');
+            cambiarTabPJF('sesiones');
+        });
+        await page.waitForSelector('.lses-fila', { timeout: 15000 });
+        await page.waitForTimeout(300);
+        const r = await page.evaluate(() => ({
+            elegido: document.getElementById('lses-tribunal').value,
+            grupo: document.getElementById('lses-tribunal').selectedOptions[0].parentElement.label,
+            filas: document.querySelectorAll('.lses-fila').length,
+            tuyos: [...document.querySelectorAll('.lses-fila.propio strong')].map(x => x.textContent),
+            resumen: document.querySelector('.lses-resumen').textContent
+        }));
+        igual('listas: al abrir la pestaña consulta sola el Primer Colegiado de Cancún (gratis)', [r.elegido, r.grupo], ['462', 'Cancún · gratis']);
+        igual('listas: trae la lista completa (41 asuntos)', [r.filas, /41 asuntos listados/.test(r.resumen)], [41, true]);
+        igual('listas: sin pase, y sin mandar nada del usuario', pedidas.map(p => [p.org, p.pase, p.exp]), [['462', '', null]]);
+        igual('listas: el asunto que ya llevas sale marcado', r.tuyos, ['Amparo Directo 677/2023']);
+
+        await page.fill('#lses-buscar', '552/2023');
+        await page.waitForTimeout(150);
+        igual('listas: el buscador encuentra por número', await page.locator('.lses-fila').count(), 1);
+        await page.click('.lses-fila [data-lses-guardar]');
+        await page.waitForTimeout(800);
+        const alta = await page.evaluate(async () => (await obtenerExpedientes()).filter(e => e.numero === '552/2023').map(e => [e.institucion, String(e.pjfOrgId), String(e.pjfTipoAsunto), !!e.neun]));
+        igual('listas: «+ Guardar» lo da de alta con su órgano, su tipo de asunto (Amparo Directo = 10) y su NEUN', alta, [['PJF', '462', '10', true]]);
+        verificar('listas: y la fila pasa a ser tuya, con «Abrir»', await page.locator('.lses-fila.propio [data-lses-abrir]').count() === 1);
+        await page.fill('#lses-buscar', '');
+        await page.waitForTimeout(150);
+
+        // Otro circuito sin Premium: no se pregunta nada al proxy.
+        const antes = pedidas.length;
+        await page.selectOption('#lses-tribunal', '1535');
+        await page.waitForTimeout(500);
+        verificar('listas: un colegiado de otro circuito, sin Premium, ofrece Premium y no consulta', (await page.locator('[data-lses-premium]').count()) === 1 && pedidas.length === antes);
+
+        // Con Premium: la consulta lleva el pase de la licencia.
+        await page.evaluate(() => {
+            estadoPremium.activo = true;
+            CUOTAS_IMPI.autorizar = async () => true;
+            CUOTAS_IMPI.pase = () => 'PASE-PREMIUM';
+            CUOTAS_IMPI.vencePase = () => Date.now() + 600000;
+        });
+        await page.click('#lses-consultar');
+        await page.waitForSelector('.lses-fila', { timeout: 8000 });
+        igual('listas: con Premium sí consulta otro circuito, con el pase de su licencia', [pedidas[pedidas.length - 1].org, pedidas[pedidas.length - 1].pase, await page.locator('.lses-fila').count()], ['1535', 'PASE-PREMIUM', 2]);
+
+        forzar402 = true;
+        await page.click('#lses-consultar');
+        await page.waitForTimeout(800);
+        verificar('listas: si el proxy dice que no hay Premium (402), lo dice', (await page.locator('[data-lses-premium]').count()) === 1);
+        await page.evaluate(() => { estadoPremium.activo = false; });
+
+        await page.selectOption('#lses-tribunal', '1319');
+        await page.waitForTimeout(800);
+        verificar('listas: si el PJF falla, lo dice y deja reintentar', (await page.locator('[data-lses-reintentar]').count()) === 1, await page.textContent('#lses-resultado'));
+        igual('listas: sin errores de JavaScript', errores, []);
+    } finally {
+        await contexto.close();
+    }
+}
+
+/**
  * «Ábreme los estrados del 120, 121 y 130…»: el asistente abre TODOS los que
  * se le piden. El navegador deja abrir una ventana por clic, así que se
  * simula igual: la primera pasa y las que se abren solas después las bloquea.
@@ -7109,7 +7214,10 @@ async function main() {
                 await pausa(200);
                 const pestanas = (sel) => [...document.querySelectorAll(sel)].map(t => t.querySelector('use')?.getAttribute('href'));
                 r.pestanasTSJ = [...document.querySelectorAll('#page-busqueda .pjf-tab')].map(t => t.textContent.trim());
-                r.mismosIconos = JSON.stringify(pestanas('#page-busqueda .pjf-tab')) === JSON.stringify(pestanas('#page-pjf .pjf-tab'));
+                // Las pestañas que tienen los dos, iguales y en el mismo orden. "Listas
+                // de sesión" es solo del PJF: solo los colegiados federales sesionan así.
+                r.mismosIconos = JSON.stringify(pestanas('#page-busqueda .pjf-tab')) === JSON.stringify(pestanas('#page-pjf .pjf-tab:not([data-pjf-tab="sesiones"])'));
+                r.pestanaSoloPJF = !!document.querySelector('#page-pjf .pjf-tab[data-pjf-tab="sesiones"]') && !document.querySelector('#page-busqueda .pjf-tab[data-pjf-tab="sesiones"], #page-busqueda .pjf-tab[onclick*="sesiones"]');
 
                 // Búsqueda: una consulta como la del PJF.
                 cambiarTabTSJ('busqueda');
@@ -7205,6 +7313,7 @@ async function main() {
         igual('tribunales TSJ: tres pestañas como el PJF', tsj.pestanasTSJ,
             ['Búsqueda', 'Expedientes TSJ', 'Análisis IA']);
         igual('tribunales TSJ: con los mismos iconos y orden que las del PJF', tsj.mismosIconos, true);
+        igual('tribunales: «Listas de sesión» es solo del PJF', tsj.pestanaSoloPJF, true);
         igual('tribunales TSJ: la consulta trae el catálogo de juzgados', tsj.juzgadosCargados, true);
         igual('tribunales TSJ: y se filtra escribiendo', tsj.filtraJuzgados, true);
         igual('tribunales TSJ: los botones de la consulta son los del PJF', tsj.botonesPie,
@@ -7483,6 +7592,7 @@ async function main() {
         await probarAsistenteVarias(navegador);
         await probarAsistenteVariosEstrados(navegador);
         await probarAsistenteEncadenado(navegador);
+        await probarListasDeSesion(navegador);
         await probarAsistenteOrdenesDelModelo(navegador);
         await probarAsuntosConMismoNumero(navegador);
         await probarImportacionPorTipoDeAsunto(navegador);

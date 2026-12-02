@@ -419,8 +419,8 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
         const r = await pedir(sise, 'exp=462:677/2023');
         igual('sin fechas: del lunes de esta semana al viernes de la siguiente', [r.status, r.datos.desde, r.datos.hasta, r.datos.filtro], [200, '2026-11-09', '2026-11-20', 'sesion']);
         igual('la respuesta trae sesiones, errores y resumen',
-            Object.keys(r.datos), ['version', 'desde', 'hasta', 'filtro', 'generado', 'cache', 'completo', 'sesiones', 'errores', 'resumen']);
-        igual('y la versión, para que la app sepa que este proxy entiende tipos de asunto', r.datos.version, 2);
+            Object.keys(r.datos), ['version', 'modo', 'desde', 'hasta', 'filtro', 'generado', 'cache', 'completo', 'sesiones', 'errores', 'resumen']);
+        igual('y la versión (desde la 2 entiende tipos de asunto; desde la 3, la lista completa) y el modo', [r.datos.version, r.datos.modo], [3, 'expedientes']);
         igual('cada sesión, con los campos acordados', Object.keys(r.datos.sesiones[0]),
             ['expediente', 'tipoAsunto', 'organismoId', 'neun', 'fechaSesion', 'tipoSesion', 'ponente', 'secretario', 'resultado', 'sentencia', 'autoridad', 'coincidencia']);
         igual('y dice cuándo se generó', r.datos.generado, '2026-11-10T18:00:00.000Z');
@@ -604,6 +604,35 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
             const dePremium = await pedirCuota('busqueda', { codigo: 'BUENA', dispositivoId: 'D' });
             igual('cualquier pase dado a una licencia vigente sirve', (await llamar(CONSULTA, conCuotas, { pase: dePremium.datos.pase })).status, 200);
 
+            // ---- La lista completa de un tribunal (?lista=) ----
+            const LISTA_462 = '/api/sesiones?desde=2026-11-09&hasta=2026-11-20&lista=462';
+            const antesLibre = sise.llamadas.length;
+            const libre = await llamar(LISTA_462, conCuotas);
+            igual('lista completa de un colegiado de Cancún: sin pase y sin Premium, responde', [libre.status, libre.datos.modo, libre.datos.organismoId], [200, 'lista', '462']);
+            igual('y trae TODOS los asuntos listados (la sesión del 12/11 tiene 41)', libre.datos.sesiones.length, 41);
+            verificar('cada uno con número, tipo, ponente y fecha, sin "coincidencia" (no es de nadie)',
+                libre.datos.sesiones.every(x => x.expediente && x.tipoAsunto && x.ponente && x.fechaSesion === '2026-11-12' && x.coincidencia === null));
+            verificar('sí le preguntó a SISE', sise.llamadas.length > antesLibre);
+            const antesCache = sise.llamadas.length;
+            const otraVez = await llamar(LISTA_462, conCuotas);
+            igual('la misma lista se recuerda para todos: la segunda vez no le pide nada a SISE', [otraVez.datos.cache, sise.llamadas.length], [true, antesCache]);
+            igual('los otros dos colegiados de Cancún también son libres',
+                [(await llamar('/api/sesiones?desde=2026-11-09&hasta=2026-11-20&lista=944', conCuotas)).status,
+                 (await llamar('/api/sesiones?desde=2026-11-09&hasta=2026-11-20&lista=1319', conCuotas)).status], [200, 200]);
+            const LISTA_OTRO = '/api/sesiones?desde=2026-11-09&hasta=2026-11-20&lista=1535';
+            const otroSinPase = await llamar(LISTA_OTRO, conCuotas);
+            igual('la de un colegiado de otro circuito, sin pase: 402 y dice que es de Premium', [otroSinPase.status, otroSinPase.datos.premium, /fuera de Cancún son de Premium/.test(otroSinPase.datos.error)], [402, true, true]);
+            const dePrueba = await pedirCuota('sesiones', null, null, 7);
+            igual('(un equipo nuevo sí tiene su consulta de prueba de la vigilancia)', dePrueba.datos.permitido, true);
+            igual('pero una consulta de prueba NO abre listas de otros circuitos: solo Premium', (await llamar(LISTA_OTRO, conCuotas, { pase: dePrueba.datos.pase })).status, 402);
+            const conLicencia = await pedirCuota('sesiones', { codigo: 'BUENA', dispositivoId: 'D' });
+            const otroPremium = await llamar(LISTA_OTRO, conCuotas, { pase: conLicencia.datos.pase });
+            igual('con licencia Premium, la de otro circuito sí sale', [otroPremium.status, otroPremium.datos.modo, otroPremium.datos.organismoId], [200, 'lista', '1535']);
+            igual('"lista" con letras: 400', (await llamar('/api/sesiones?lista=462x', conCuotas)).status, 400);
+            igual('"lista" y "exp" juntos: 400', (await llamar('/api/sesiones?lista=462&exp=462:677/2023', conCuotas)).status, 400);
+            const sinCuotasOtro = await llamar(LISTA_OTRO + '&refresh=1', {});
+            igual('sin cuotas en Cloudflare la ruta sigue abierta, como la vigilancia (ahí decide la app)', sinCuotasOtro.status, 200);
+
             const preflight = await llamar(CONSULTA, conCuotas, { metodo: 'OPTIONS' });
             verificar('el navegador puede mandar la cabecera del pase (preflight)', preflight.status === 204 && /X-TSJ-Cuota/.test(preflight.permitidas), preflight.permitidas);
             igual('un POST sigue sin aceptarse', (await llamar(CONSULTA, conCuotas, { metodo: 'DELETE' })).status, 405);
@@ -614,7 +643,16 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
         } finally {
             globalThis.fetch = fetchReal;
         }
-        verificar('la ruta comprueba el pase antes de consultar', /path === '\/api\/sesiones'\) \{\s*const sinPremium = request\.method === 'GET' \? await revisarPaseSesiones\(env, request, Date\.now\(\)\) : null;/.test(WORKER));
+        verificar('la ruta comprueba el pase antes de consultar', /path === '\/api\/sesiones'\) \{\s*const sinPremium = request\.method === 'GET' \? await revisarPaseSesiones\(env, request, Date\.now\(\), url\) : null;/.test(WORKER));
+    }
+
+    console.log('\nLa regla de las listas libres');
+    {
+        const libres = vm.runInNewContext(/const SESIONES_LISTAS_LIBRES = (\[[^\]]*\]);/.exec(WORKER)[1]);
+        const real = JSON.parse(fs.readFileSync(path.join(__dirname, 'docs', 'data', 'pjf_catalogos_completos.json'), 'utf8'));
+        const deCancun = real.organos.filter(o => o.tipoOrganismoId === 4 && /Vigésimo Séptimo Circuito/.test(o.nombre)).map(o => String(o.id)).sort();
+        igual('las listas libres son exactamente los colegiados del 27º circuito (Cancún) del catálogo', [...libres].sort(), deCancun);
+        verificar('la regla vive en la sección de cuotas, no en la de sesiones', seccionCuotas.includes('const SESIONES_LISTAS_LIBRES') && !seccion.replace(/\/\/.*$/gm, '').includes('SESIONES_LISTAS_LIBRES'));
     }
 
     console.log('\nEn la app: qué expedientes se revisan');

@@ -33,7 +33,7 @@
 
 // Sirve para confirmar, desde /health, que el worker publicado es el esperado.
 // Actualízala cuando el cambio valga la pena verificar tras desplegar.
-const WORKER_VERSION = '2026-11-22-logotipo-marcia';
+const WORKER_VERSION = '2026-12-02-listas-sesion';
 
 const ALLOWED_ORIGINS = [
     'https://jorch01.github.io',
@@ -261,9 +261,25 @@ async function revisarPase(env, path, request, ahora) {
  * licencia vigente o el de una consulta de prueba de sesiones; el de una
  * búsqueda gratuita del IMPI no abre esta puerta.
  */
-async function revisarPaseSesiones(env, request, ahora) {
+// Las listas de sesión COMPLETAS (/api/sesiones?lista=…) de los tres
+// Tribunales Colegiados del Vigésimo Séptimo Circuito con residencia en Cancún
+// se consultan libres, sin pase ni Premium: es la consulta abierta de la app
+// para Quintana Roo. Las de los demás colegiados del país son de Premium, sin
+// consultas de prueba. La vigilancia de los asuntos propios (?exp=…) no cambia:
+// Premium, con 2 consultas de prueba. Son los OrganismoId de SISE (los mismos
+// pjfOrgId del catálogo de la app).
+const SESIONES_LISTAS_LIBRES = ['462', '944', '1319'];
+
+async function revisarPaseSesiones(env, request, ahora, url) {
+    const lista = url ? String(url.searchParams.get('lista') || '').trim() : '';
+    // Una "lista" mal escrita la rechaza la ruta (400) sin preguntar a SISE.
+    if (lista && (!/^\d{1,6}$/.test(lista) || SESIONES_LISTAS_LIBRES.includes(lista))) return null;
     if (!cuotasActivas(env)) return null;
     const pase = await leerPase(env.CUOTA_SECRETO, request.headers.get(CUOTA_HEADER), ahora);
+    if (lista) {
+        return pase && pase.p === true ? null
+            : 'Las listas de sesión de los Tribunales Colegiados fuera de Cancún son de Premium.';
+    }
     return pase && (pase.p === true || pase.t === 'sesiones') ? null
         : 'La consulta de sesiones de los Tribunales Colegiados es de Premium: las consultas de prueba se agotaron o el permiso venció.';
 }
@@ -543,7 +559,7 @@ export default {
             }
             // ===== Sesiones de los Tribunales Colegiados (SISE) =====
             else if (path === '/api/sesiones') {
-                const sinPremium = request.method === 'GET' ? await revisarPaseSesiones(env, request, Date.now()) : null;
+                const sinPremium = request.method === 'GET' ? await revisarPaseSesiones(env, request, Date.now(), url) : null;
                 if (request.method !== 'GET') {
                     response = new Response(JSON.stringify({ error: 'Solo GET' }), { status: 405, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
                 } else if (sinPremium) {
@@ -566,7 +582,7 @@ export default {
                 response = new Response(JSON.stringify({
                     status: 'ok',
                     version: WORKER_VERSION,
-                    services: ['marcia', 'marcia-logotipo', 'siga', 'marcanet', 'sesiones'],
+                    services: ['marcia', 'marcia-logotipo', 'siga', 'marcanet', 'sesiones', 'sesiones-listas'],
                     cuotas: cuotasActivas(env),
                     sitio: { turnstile: !!(env && env.TURNSTILE_SECRET) },
                     timestamp: new Date().toISOString()
@@ -2420,6 +2436,17 @@ async function handleMarcanetFullDetail(request, opciones = {}) {
 //   organismo:número/año~*          de cualquier tipo (solo por número)
 //   organismo:número/año:NEUN       con su NEUN, que manda sobre lo demás
 //
+// O la lista COMPLETA de un tribunal, para consultarla tal cual (la pestaña
+// "Listas de sesión" de la app):
+//
+//   GET /api/sesiones?lista=462[&desde=…&hasta=…][&filtro=…]
+//
+// Devuelve todos los asuntos listados en el periodo, no solo los de alguien.
+// El acceso lo decide la sección CUOTAS (SESIONES_LISTAS_LIBRES): libre para
+// los colegiados de Cancún, Premium para los demás. El resultado no tiene nada
+// de nadie, así que se recuerda para todos: el segundo que consulta el mismo
+// tribunal y periodo no le pide nada a SISE.
+//
 // Aquí no hay ningún id de tribunal escrito: el OrganismoId de SISE es el que
 // la app ya guarda en cada expediente (pjfOrgId, del catálogo del PJF).
 // Sin "desde" y "hasta" se revisa del lunes de esta semana al viernes de la
@@ -2791,7 +2818,8 @@ async function sesEnTandas(tareas, deps) {
  * → { sesiones, errores, completo, resumen }
  */
 async function sesConsultar(consulta, deps) {
-    const { porOrganismo, desde, hasta, filtro } = consulta;
+    // todo: la lista completa de cada tribunal, no solo los expedientes pedidos.
+    const { porOrganismo, desde, hasta, filtro, todo } = consulta;
     const sesiones = [];
     const errores = [];
     const habiles = sesDiasHabiles(desde, hasta);
@@ -2839,7 +2867,11 @@ async function sesConsultar(consulta, deps) {
         try {
             const html = await sesPedir(SESIONES.reporte,
                 [['Fecha', sesFechaSise(dia)], ['OrganismoId', org], ['TipoFiltro', filtro], ['TipoSesion', tipo]], deps);
-            for (const { registro, coincidencia } of sesCoincidencias(sesParsearReporte(html), porOrganismo.get(org))) {
+            const registros = sesParsearReporte(html);
+            const encontrados = todo
+                ? registros.map(registro => ({ registro, coincidencia: null }))
+                : sesCoincidencias(registros, porOrganismo.get(org));
+            for (const { registro, coincidencia } of encontrados) {
                 const fecha = registro.fechaSesion || dia;
                 // Con el filtro "lista" un mismo asunto puede salir en dos listas.
                 const unica = [org, registro.neun || registro.expediente, fecha, tipo].join('|');
@@ -2951,7 +2983,13 @@ async function atenderSesiones(url, env, deps) {
     if (hasta < desde) return mal('"hasta" no puede ser anterior a "desde"');
     if (sesSumarDias(desde, SESIONES.maxDias - 1) < hasta) return mal('El rango máximo es de 4 semanas');
 
-    const pedidos = sesLeerExpedientes(p.get('exp'));
+    // La lista completa de un tribunal, o los expedientes de alguien.
+    const lista = String(p.get('lista') || '').trim();
+    if (lista && !/^\d{1,6}$/.test(lista)) return mal('"lista" es el OrganismoId del tribunal colegiado (solo dígitos)');
+    if (lista && p.get('exp')) return mal('Pide la lista completa ("lista") o tus expedientes ("exp"), no los dos');
+    const pedidos = lista
+        ? { porOrganismo: new Map([[lista, []]]), canon: 'lista:' + lista }
+        : sesLeerExpedientes(p.get('exp'));
     if (pedidos.error) return mal(pedidos.error);
 
     const clave = 'ses:2:' + await sha256Hex([desde, hasta, filtro, pedidos.canon].join('|'));
@@ -2965,12 +3003,14 @@ async function atenderSesiones(url, env, deps) {
     }
 
     const resultado = await sesConsultar(
-        { porOrganismo: pedidos.porOrganismo, desde, hasta, filtro },
+        { porOrganismo: pedidos.porOrganismo, desde, hasta, filtro, todo: !!lista },
         { fetch: deps.fetch, esperar: deps.esperar, cuenta: { hechas: 0 } });
     const datos = {
-        // La app mira esto para saber si el proxy publicado ya entiende
-        // "~tipo de asunto"; el anterior solo revisaba amparos directos.
-        version: 2,
+        // La app mira esto para saber qué entiende el proxy publicado: desde
+        // la 2, "~tipo de asunto"; desde la 3, la lista completa (?lista=).
+        version: 3,
+        modo: lista ? 'lista' : 'expedientes',
+        ...(lista ? { organismoId: lista } : {}),
         desde, hasta, filtro,
         generado: new Date(ahora).toISOString(),
         cache: false,
