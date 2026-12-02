@@ -67,8 +67,10 @@
         maxSemanas: 4,
         horasEnMemoria: 6,
         ruta: '/api/sesiones',
-        // Cada tribunal puede necesitar varias decenas de llamadas a SISE.
-        esperaMs: 120000
+        // Cada tribunal puede necesitar varias decenas de llamadas a SISE, pero
+        // el proxy se rinde a los 40 segundos si SISE no contesta (y avisa):
+        // esto es solo por si se cuelga la conexión.
+        esperaMs: 60000
     };
 
     // ==================== MOTOR ====================
@@ -430,7 +432,11 @@
             }
             return datos;
         } catch (e) {
-            if (control.signal.aborted) throw new Error('La consulta tardó demasiado');
+            if (control.signal.aborted) {
+                const tarde = new Error('La consulta tardó demasiado');
+                tarde.sinRespuesta = true;
+                throw tarde;
+            }
             throw e;
         } finally {
             clearTimeout(reloj);
@@ -475,23 +481,41 @@
         const sesiones = [];
         const errores = [];
         const fallidos = [];
+        // Si SISE no contestó nada para un tribunal, preguntarle por los demás
+        // solo alarga la espera: quedan para «Reintentar».
+        let siseCallado = false;
         for (let i = 0; i < seleccion.grupos.length; i++) {
             if (miTurno !== turno) return;
-            pintarCargando(i + 1, seleccion.grupos.length);
             const grupo = seleccion.grupos[i];
+            if (siseCallado) {
+                errores.push({ tribunal: grupo.tribunal, mensaje: 'no se consultó porque el sistema del PJF no está respondiendo' });
+                fallidos.push(grupo.organismoId);
+                continue;
+            }
+            pintarCargando(i + 1, seleccion.grupos.length);
             try {
                 // Un tribunal a la vez: el proxy ya reparte sus llamadas a SISE
                 // de pocas en pocas, y así no se le juntan varias consultas.
                 const datos = await pedirTribunal(grupo, rango, refrescar, pase);
                 sesiones.push(...completar(datos.sesiones, grupo));
                 if (datos.completo === false) {
-                    const fallidas = (datos.errores || []).filter(e => e.etapa === 'reporte');
-                    errores.push({ tribunal: grupo.tribunal, mensaje: (fallidas[0] && fallidas[0].mensaje) || 'No se pudieron leer todas las listas', listas: fallidas.length });
+                    const todos = datos.errores || [];
+                    const callado = todos.some(e => e && e.sinRespuesta);
+                    const fallidas = todos.filter(e => e.etapa === 'reporte' || e.sinRespuesta);
+                    errores.push({
+                        tribunal: grupo.tribunal,
+                        mensaje: callado ? 'el sistema del PJF (SISE) no respondió a tiempo' : (fallidas[0] && fallidas[0].mensaje) || 'No se pudieron leer todas las listas',
+                        listas: fallidas.length
+                    });
                     fallidos.push(grupo.organismoId);
+                    // Ninguna lista leída de este tribunal: SISE está caído.
+                    const r = datos.resumen || {};
+                    if (callado && (Number(r.listasConsultadas) || 0) <= (Number(r.listasFallidas) || 0)) siseCallado = true;
                 }
             } catch (e) {
                 errores.push({ tribunal: grupo.tribunal, mensaje: (e && e.message) || 'No se pudo consultar' });
                 fallidos.push(grupo.organismoId);
+                if (e && e.sinRespuesta) siseCallado = true;
             }
         }
         if (miTurno !== turno) return;
