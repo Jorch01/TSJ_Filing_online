@@ -45,7 +45,7 @@ igual('esLibre', ['462', 944, '1319', '1535', ''].map(L.esLibre), [true, true, t
 
 {
     // Como lo arma la app (pjf-search.js): sin los órganos de prueba y con circuito_id.
-    const organos = catalogo.filter(o => !/prueba/i.test(o.nombre)).map(o => ({ id: o.id, nombre: o.nombre, circuito: o.circuito, circuito_id: Number(o.circuitoId), tipoOrganismoId: o.tipoOrganismoId }));
+    const organos = catalogo.filter(o => !/prueba/i.test(o.nombre)).map(o => ({ id: o.id, nombre: o.nombre, circuito: o.circuito, circuito_id: Number(o.circuitoId), tipoOrganismoId: o.tipoOrganismoId, estado: o.estado || '', ciudad: o.ciudad || '' }));
     const c = L.colegiados(organos);
     igual('para elegir: primero los tres de Cancún, en orden', c.cancun.map(o => String(o.id)), ['462', '944', '1319']);
     const otros = c.otros.reduce((n, g) => n + g.organos.length, 0);
@@ -54,6 +54,37 @@ igual('esLibre', ['462', 944, '1319', '1535', ''].map(L.esLibre), [true, true, t
     verificar('sin los de Cancún repetidos, ni órganos que no son colegiados de circuito',
         c.otros.every(g => g.organos.every(o => !L.esLibre(o.id) && o.tipoOrganismoId === 4)));
     verificar('los circuitos van en orden (el Primero antes que el Segundo)', c.otros.length > 2 && /PRIMER/i.test(c.otros[0].circuito) && /SEGUNDO/i.test(c.otros[1].circuito), c.otros.slice(0, 2).map(g => g.circuito).join(' / '));
+    // El id del catálogo no es el número (el Décimo Cuarto es el 38): antes
+    // salían 1…10, 20, 30, 14, 19, 18, 11…
+    igual('y por su número, del 1 al 32 (el 27 son los de Cancún, arriba)', c.otros.map(g => g.numero),
+        Array.from({ length: 32 }, (_, i) => i + 1).filter(n => n !== 27));
+
+    console.log('\n── El buscador de tribunales');
+    igual('el número sale del nombre del circuito',
+        ['PRIMER CIRCUITO', 'DÉCIMO CIRCUITO', 'DÉCIMO PRIMER CIRCUITO', 'DÉCIMO CUARTO CIRCUITO', 'VIGÉSIMO CIRCUITO', 'VIGÉSIMO SÉPTIMO CIRCUITO', 'TRIGÉSIMO SEGUNDO CIRCUITO'].map(L.numeroDeCircuito),
+        [1, 10, 11, 14, 20, 27, 32]);
+    igual('también del nombre de un tribunal, escrito junto o con número', [
+        L.numeroDeCircuito('Segundo Tribunal Colegiado en Materias Penal y de Trabajo del Decimotercer Circuito, con residencia en San Bartolo Coyotepec, Oaxaca'),
+        L.numeroDeCircuito('Primer Tribunal Colegiado del Vigésimo Séptimo Circuito'), L.numeroDeCircuito('27 circuito'),
+        L.numeroDeCircuito('Tribunal Colegiado de Circuito'), L.numeroDeCircuito('')], [13, 27, 27, null, null]);
+    igual('cada circuito, con su número y su estado', c.otros.slice(0, 3).map(L.etiquetaCircuito), ['Circuito 1 · Ciudad de México', 'Circuito 2 · Estado de México', 'Circuito 3 · Jalisco']);
+    igual('el Décimo, que abarca dos estados, los dice los dos', L.etiquetaCircuito(c.otros.find(g => g.numero === 10)), 'Circuito 10 · Tabasco y Veracruz');
+
+    const hallados = (texto) => { const r = L.buscarTribunales(c, texto); return r.cancun.concat(...r.otros.map(g => g.organos)); };
+    const total = c.cancun.length + otros;
+    igual('sin texto, todos', hallados('   ').length, total);
+    igual('por número de circuito: "14" son los tres de Yucatán', hallados('14').map(o => o.estado), ['Yucatán', 'Yucatán', 'Yucatán']);
+    verificar('"14" no confunde el circuito 1 ni el Décimo Cuarto Tribunal del Primer Circuito', hallados('14').every(o => L.numeroDeCircuito(o.circuito) === 14));
+    igual('"circuito 14" y "14º" también', [hallados('circuito 14').length, hallados('14º').length], [3, 3]);
+    igual('"27" trae los de Cancún, que van en su grupo', L.buscarTribunales(c, '27').cancun.map(o => String(o.id)), ['462', '944', '1319']);
+    igual('por estado y por ciudad, sin acentos', [hallados('yucatan').length, hallados('Mérida').length, hallados('TIJUANA').length], [3, 3, 2]);
+    igual('por nombre, con varias palabras a la vez', hallados('penal 14').map(o => o.nombre), ['Tribunal Colegiado en Materias Penal y Administrativa del Decimocuarto Circuito']);
+    igual('como se dicta: "primer colegiado del 27"', hallados('primer colegiado del 27').map(o => String(o.id)), ['462']);
+    verificar('"décimo cuarto" encuentra los de ese circuito (aunque el nombre diga "Decimocuarto")', hallados('décimo cuarto').filter(o => o.estado === 'Yucatán').length === 3);
+    igual('"cancún" y "gratis" son los tres de Cancún', [hallados('cancún').length, hallados('gratis').length], [3, 3]);
+    igual('"cdmx" es la Ciudad de México', hallados('cdmx').length, c.otros.find(g => g.numero === 1).organos.length);
+    igual('lo que no coincide con nada, vacío y sin grupos', [hallados('zzz').length, L.buscarTribunales(c, 'zzz').otros.length], [0, 0]);
+    verificar('los grupos que quedan conservan su número y su estado', L.buscarTribunales(c, 'merida').otros.every(g => g.numero === 14 && g.estados[0] === 'Yucatán'));
 }
 
 // ---------- La consulta ----------

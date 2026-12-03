@@ -4203,6 +4203,13 @@ async function probarListasDeSesion(navegador) {
     const page = await contexto.newPage();
     const errores = [];
     page.on('pageerror', e => errores.push(e.message));
+    // Como lo hace una persona: abrir la cortina, buscar y tocar el tribunal.
+    const elegir = async (busqueda, id) => {
+        await page.click('#lses-tribunal-boton');
+        await page.fill('#lses-tribunal-buscar', busqueda);
+        await page.click('#lses-op-' + id);
+    };
+    const grupos = () => page.evaluate(() => [...document.querySelectorAll('.lses-grupo')].map(g => g.firstElementChild.textContent));
     try {
         await page.goto(`http://localhost:${PUERTO}/index.html`, { waitUntil: 'load' });
         await page.waitForFunction(() => typeof crearExpedienteCore === 'function' && typeof db !== 'undefined' && !!db && typeof LISTAS_SESION !== 'undefined', { timeout: 15000 });
@@ -4237,9 +4244,85 @@ async function probarListasDeSesion(navegador) {
         await page.fill('#lses-buscar', '');
         await page.waitForTimeout(150);
 
+        // ---- El tribunal se elige en una cortina con buscador ----
+        verificar('listas: el botón dice qué tribunal está elegido', (await page.textContent('#lses-tribunal-texto')) === 'Primer Tribunal Colegiado del Vigésimo Séptimo Circuito');
+        await page.click('#lses-tribunal-boton');
+        await page.waitForTimeout(150);
+        const cortina = await page.evaluate(() => ({
+            abierta: !document.getElementById('lses-cortina').hidden,
+            expandido: document.getElementById('lses-tribunal-boton').getAttribute('aria-expanded'),
+            foco: document.activeElement.id,
+            cuenta: document.getElementById('lses-cortina-cuenta').textContent,
+            elegido: (document.querySelector('.lses-op[aria-selected="true"]') || {}).id
+        }));
+        const enOrden = await grupos();
+        igual('listas: al desplegarlo, la cortina abre con el buscador listo para escribir', [cortina.abierta, cortina.expandido, cortina.foco], [true, 'true', 'lses-tribunal-buscar']);
+        verificar('listas: con todos los colegiados del país', /^\d{3} tribunales colegiados$/.test(cortina.cuenta), cortina.cuenta);
+        igual('listas: Cancún primero; luego los circuitos por número, con su estado', enOrden.slice(0, 4),
+            ['Cancún · Circuito 27', 'Circuito 1 · Ciudad de México', 'Circuito 2 · Estado de México', 'Circuito 3 · Jalisco']);
+        verificar('listas: el 11 va después del 10 (antes mandaba el id del catálogo)',
+            enOrden.indexOf('Circuito 11 · Michoacán') === enOrden.indexOf('Circuito 10 · Tabasco y Veracruz') + 1, enOrden.join(' | '));
+        igual('listas: y marca el tribunal elegido', cortina.elegido, 'lses-op-462');
+
+        await page.fill('#lses-tribunal-buscar', '14');
+        await page.waitForTimeout(100);
+        igual('listas: buscar «14» deja solo el circuito 14', [await grupos(), await page.locator('.lses-op').count()], [['Circuito 14 · Yucatán'], 3]);
+        await page.fill('#lses-tribunal-buscar', 'merida penal');
+        await page.waitForTimeout(100);
+        igual('listas: por ciudad y por nombre a la vez', await page.evaluate(() => [...document.querySelectorAll('.lses-op')].map(o => o.textContent)),
+            ['Tribunal Colegiado en Materias Penal y Administrativa del Decimocuarto Circuito']);
+        await page.fill('#lses-tribunal-buscar', 'xyz');
+        await page.waitForTimeout(100);
+        verificar('listas: si nada coincide, lo dice y sugiere cómo buscar',
+            /Ninguno coincide con «xyz»\. Prueba con el número del circuito/.test(await page.textContent('#lses-cortina-cuenta')) && (await page.locator('.lses-op').count()) === 0);
+
+        // Con el teclado: flechas y Enter eligen; Escape cierra.
+        const antesDeElegir = pedidas.length;
+        await page.fill('#lses-tribunal-buscar', '14');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(500);
+        const teclado = await page.evaluate(() => ({
+            valor: document.getElementById('lses-tribunal').value,
+            boton: document.getElementById('lses-tribunal-texto').textContent,
+            abierta: !document.getElementById('lses-cortina').hidden,
+            foco: document.activeElement.id,
+            premium: document.querySelectorAll('[data-lses-premium]').length
+        }));
+        igual('listas: flecha abajo y Enter eligen; la cortina se cierra y el foco vuelve al botón',
+            [teclado.valor, teclado.boton, teclado.abierta, teclado.foco], ['952', 'Tribunal Colegiado en Materias de Trabajo y Administrativa del Decimocuarto Circuito', false, 'lses-tribunal-boton']);
+        verificar('listas: y como es de otro circuito, sin Premium ofrece Premium sin consultar', teclado.premium === 1 && pedidas.length === antesDeElegir);
+        await page.keyboard.press('ArrowDown');
+        await page.waitForTimeout(100);
+        verificar('listas: con el foco en el botón, flecha abajo la despliega', await page.evaluate(() => !document.getElementById('lses-cortina').hidden && document.activeElement.id === 'lses-tribunal-buscar'));
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(100);
+        igual('listas: Escape la cierra y regresa al botón', await page.evaluate(() => [document.getElementById('lses-cortina').hidden, document.activeElement.id]), [true, 'lses-tribunal-boton']);
+        await page.keyboard.press('y');
+        await page.waitForTimeout(100);
+        igual('listas: escribir sobre el botón empieza la búsqueda', await page.evaluate(() => [!document.getElementById('lses-cortina').hidden, document.getElementById('lses-tribunal-buscar').value]), [true, 'y']);
+        await page.click('#lses-nota');
+        await page.waitForTimeout(100);
+        verificar('listas: un clic fuera la cierra sin cambiar nada', await page.evaluate(() => document.getElementById('lses-cortina').hidden && document.getElementById('lses-tribunal').value === '952'));
+
+        // En el celular: la cortina se abre justo debajo del campo y no desborda.
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.click('#lses-tribunal-boton');
+        await page.waitForTimeout(200);
+        const celular = await page.evaluate(() => {
+            const b = document.getElementById('lses-tribunal-boton').getBoundingClientRect();
+            const c = document.getElementById('lses-cortina').getBoundingClientRect();
+            const p = document.getElementById('lses-periodo').getBoundingClientRect();
+            return { debajo: c.top >= b.bottom && c.top - b.bottom < 24 && p.top > c.bottom, ancho: document.documentElement.scrollWidth <= innerWidth, dentro: c.left >= 0 && c.right <= innerWidth };
+        });
+        igual('listas: en el celular se abre justo debajo del campo, sin desbordar la pantalla', celular, { debajo: true, ancho: true, dentro: true });
+        await page.keyboard.press('Escape');
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.waitForTimeout(150);
+
         // Otro circuito sin Premium: no se pregunta nada al proxy.
         const antes = pedidas.length;
-        await page.selectOption('#lses-tribunal', '1535');
+        await elegir('tuxtla', '1535');
         await page.waitForTimeout(500);
         verificar('listas: un colegiado de otro circuito, sin Premium, ofrece Premium y no consulta', (await page.locator('[data-lses-premium]').count()) === 1 && pedidas.length === antes);
 
@@ -4263,7 +4346,7 @@ async function probarListasDeSesion(navegador) {
         // SISE no contestó y el proxy se rindió: ni «Sin asuntos listados» ni
         // una lista vacía, sino el aviso y «Intentar de nuevo».
         siseCallado = true;
-        await page.selectOption('#lses-tribunal', '944');
+        await elegir('segundo 27', '944');
         await page.waitForTimeout(800);
         const callado = await page.textContent('#lses-resultado');
         verificar('listas: si SISE no contestó, lo dice en vez de «Sin asuntos listados»',
@@ -4276,7 +4359,7 @@ async function probarListasDeSesion(navegador) {
             [pedidas.length - antesDeReintentar, pedidas[pedidas.length - 1].org, pedidas[pedidas.length - 1].refresh, /Sin asuntos listados/.test(await page.textContent('.lses-resumen'))],
             [1, '944', '1', true]);
 
-        await page.selectOption('#lses-tribunal', '1319');
+        await elegir('cancun', '1319');
         await page.waitForTimeout(800);
         verificar('listas: si el PJF falla, lo dice y deja reintentar', (await page.locator('[data-lses-reintentar]').count()) === 1, await page.textContent('#lses-resultado'));
         igual('listas: sin errores de JavaScript', errores, []);

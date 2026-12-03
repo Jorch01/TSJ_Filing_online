@@ -103,11 +103,36 @@
         return CONFIG.libres.includes(String(organismoId));
     }
 
+    // Los circuitos se nombran con ordinales escritos ("DÉCIMO CUARTO
+    // CIRCUITO") y el id del catálogo no es su número (el Vigésimo Séptimo es
+    // el 54): el número sale del nombre.
+    const ORDINAL_UNIDAD = { primer: 1, primero: 1, segundo: 2, tercer: 3, tercero: 3, cuarto: 4, quinto: 5, sexto: 6, septimo: 7, octavo: 8, noveno: 9 };
+    const ORDINAL_DECENA = { decimo: 10, vigesimo: 20, trigesimo: 30 };
+
+    /** "DÉCIMO CUARTO CIRCUITO" → 14; "del Decimotercer Circuito" → 13; "27 circuito" → 27; sin número, null. */
+    function numeroDeCircuito(texto) {
+        const palabras = sinAcentos(texto).replace(/(decimo|vigesimo|trigesimo)(?=[a-z])/g, '$1 ').split(/[^a-z0-9]+/).filter(Boolean);
+        const i = palabras.indexOf('circuito');
+        if (i < 1) return null;
+        const antes = palabras.slice(Math.max(0, i - 2), i);
+        if (/^\d+$/.test(antes[antes.length - 1])) return Number(antes[antes.length - 1]);
+        const n = antes.reduce((suma, p) => suma + (ORDINAL_DECENA[p] || ORDINAL_UNIDAD[p] || 0), 0);
+        return n || null;
+    }
+
+    /** Los valores distintos de un campo, del más repetido al menos. */
+    function masComunes(organos, campo) {
+        const cuenta = new Map();
+        organos.forEach(o => { const v = String(o[campo] || '').trim(); if (v) cuenta.set(v, (cuenta.get(v) || 0) + 1); });
+        return [...cuenta.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'es')).map(([v]) => v);
+    }
+
     /**
      * Los tribunales colegiados del catálogo, para elegir: primero los de
      * Cancún (gratis), en el orden de CONFIG.libres; luego los demás,
-     * agrupados por circuito.
-     * organos: [{ id, nombre, circuito, circuito_id, tipoOrganismoId }]
+     * agrupados por circuito, del 1 al 32.
+     * organos: [{ id, nombre, circuito, circuito_id, tipoOrganismoId, estado, ciudad }]
+     * → { cancun: [órgano], otros: [{ circuito, numero, estados, ciudades, organos }] }
      */
     function colegiados(organos) {
         const tcc = (organos || []).filter(o => o && Number(o.tipoOrganismoId) === CONFIG.tipoOrganismoId);
@@ -116,13 +141,63 @@
         for (const o of tcc) {
             if (esLibre(o.id)) continue;
             const nombre = String(o.circuito || 'Sin circuito').trim();
-            if (!porCircuito.has(nombre)) porCircuito.set(nombre, { circuito: nombre, orden: Number(o.circuito_id != null ? o.circuito_id : o.circuitoId) || 999, organos: [] });
+            if (!porCircuito.has(nombre)) {
+                const numero = numeroDeCircuito(nombre);
+                // Sin número legible, al final y en el orden del catálogo.
+                const idCatalogo = Number(o.circuito_id != null ? o.circuito_id : o.circuitoId) || 99;
+                porCircuito.set(nombre, { circuito: nombre, numero, orden: numero || 1000 + idCatalogo, organos: [] });
+            }
             porCircuito.get(nombre).organos.push(o);
         }
         const otros = [...porCircuito.values()]
             .sort((a, b) => a.orden - b.orden || a.circuito.localeCompare(b.circuito, 'es'))
-            .map(g => ({ circuito: g.circuito, organos: g.organos.sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), 'es')) }));
+            .map(g => ({
+                circuito: g.circuito, numero: g.numero,
+                estados: masComunes(g.organos, 'estado'), ciudades: masComunes(g.organos, 'ciudad'),
+                organos: g.organos.sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), 'es'))
+            }));
         return { cancun, otros };
+    }
+
+    /** "Circuito 14 · Yucatán"; el Décimo, que abarca dos estados: "Circuito 10 · Tabasco y Veracruz". */
+    function etiquetaCircuito(grupo) {
+        const nombre = grupo.numero ? 'Circuito ' + grupo.numero
+            : String(grupo.circuito || 'Sin circuito').toLowerCase().replace(/^./, c => c.toUpperCase());
+        const estados = grupo.estados || [];
+        return nombre + (estados.length ? ' · ' + (estados.length > 1 ? estados.slice(0, -1).join(', ') + ' y ' + estados[estados.length - 1] : estados[0]) : '');
+    }
+
+    // Para buscar: palabras que no distinguen nada, y cómo se suele escribir
+    // el estado.
+    const PALABRAS_VACIAS = new Set(['de', 'del', 'la', 'las', 'el', 'los', 'en', 'y', 'con', 'e']);
+    const ALIAS_ESTADO = { 'ciudad de mexico': 'cdmx df', 'estado de mexico': 'edomex' };
+
+    function textoDeTribunal(o) {
+        const numero = numeroDeCircuito(o.circuito);
+        const estado = sinAcentos(o.estado);
+        return sinAcentos([o.nombre, o.circuito, numero ? 'circuito ' + numero : '', o.estado, ALIAS_ESTADO[estado] || '', o.ciudad,
+            esLibre(o.id) ? 'cancun gratis' : '', 'tcc'].join(' '));
+    }
+
+    /**
+     * Los tribunales de la lista que coinciden con lo escrito, en la misma
+     * forma que colegiados() y sin los grupos que se quedan vacíos. Cada
+     * palabra debe aparecer en el nombre, el circuito, el estado o la ciudad
+     * ("penal", "merida", "yucatan", "décimo cuarto"); un número es el del
+     * circuito ("27", "circuito 14").
+     */
+    function buscarTribunales(lista, texto) {
+        const palabras = sinAcentos(texto).split(/[^a-z0-9]+/).filter(p => p && !PALABRAS_VACIAS.has(p));
+        if (!palabras.length) return lista;
+        const coincide = (o) => {
+            const numero = numeroDeCircuito(o.circuito);
+            const todo = textoDeTribunal(o);
+            return palabras.every(p => (/^\d+$/.test(p) ? numero === Number(p) : todo.includes(p)));
+        };
+        return {
+            cancun: lista.cancun.filter(coincide),
+            otros: lista.otros.map(g => Object.assign({}, g, { organos: g.organos.filter(coincide) })).filter(g => g.organos.length)
+        };
     }
 
     /** La consulta al proxy de la lista completa de un tribunal. */
@@ -236,6 +311,7 @@
 
     const Motor = {
         CONFIG, isoLocal, sumarDias, rangoDeSemanas, periodo, claveExpediente, tipoNormal, esLibre, colegiados,
+        numeroDeCircuito, etiquetaCircuito, buscarTribunales,
         urlLista, claveMemoria, filtrar, agruparPorDia, propioDe, marcarPropios, fechaLarga, periodoTexto
     };
 
@@ -253,6 +329,8 @@
     let turno = 0;
     let actual = null;          // { organismoId, organo, rango, filtro, sesiones, completo, errores, generado }
     let permiso = null;         // { pase, hasta }
+    let tribunales = { cancun: [], otros: [] };   // colegiados(), para la cortina
+    let activoId = null;        // la opción de la cortina resaltada con el teclado
 
     function esPremium() {
         return typeof estadoPremium !== 'undefined' && !!(estadoPremium && estadoPremium.activo);
@@ -308,7 +386,7 @@
     function opcionesHTML(lista, elegido) {
         const op = (o) => `<option value="${esc(o.id)}"${String(o.id) === elegido ? ' selected' : ''}>${esc(o.nombre)}</option>`;
         return `<optgroup label="Cancún · gratis">${lista.cancun.map(op).join('')}</optgroup>` +
-            lista.otros.map(g => `<optgroup label="${esc(g.circuito)} · Premium">${g.organos.map(op).join('')}</optgroup>`).join('');
+            lista.otros.map(g => `<optgroup label="${esc(etiquetaCircuito(g))} · Premium">${g.organos.map(op).join('')}</optgroup>`).join('');
     }
 
     async function armar() {
@@ -319,24 +397,56 @@
         const lista = colegiados(organos);
         const e = leerEleccion();
         if (!lista.cancun.concat(...lista.otros.map(g => g.organos)).some(o => String(o.id) === e.organismoId)) e.organismoId = CONFIG.libres[0];
+        tribunales = lista;
         cont.innerHTML =
             '<div class="lses-controles">' +
-                '<label class="lses-campo lses-tribunal">Tribunal colegiado' +
-                    `<select id="lses-tribunal">${opcionesHTML(lista, e.organismoId)}</select></label>` +
+                // Son más de 260 tribunales y un menú normal no se puede
+                // buscar: el botón abre una cortina con buscador. El <select>
+                // oculto sigue guardando la elección.
+                '<div class="lses-campo lses-tribunal">' +
+                    '<span id="lses-tribunal-etiqueta">Tribunal colegiado</span>' +
+                    '<button type="button" id="lses-tribunal-boton" class="lses-combo" aria-haspopup="listbox" aria-expanded="false" aria-controls="lses-cortina"' +
+                        ' aria-labelledby="lses-tribunal-etiqueta lses-tribunal-texto"><span id="lses-tribunal-texto" class="lses-combo-texto"></span></button>' +
+                    `<select id="lses-tribunal" hidden aria-hidden="true" tabindex="-1">${opcionesHTML(lista, e.organismoId)}</select>` +
+                '</div>' +
                 '<label class="lses-campo">Periodo' +
                     `<select id="lses-periodo">${CONFIG.periodos.map(p => `<option value="${p.clave}"${p.clave === e.periodo ? ' selected' : ''}>${esc(p.texto)}</option>`).join('')}</select></label>` +
                 '<label class="lses-campo">Buscar por' +
                     `<select id="lses-filtro">${CONFIG.filtros.map(f => `<option value="${f.clave}"${f.clave === e.filtro ? ' selected' : ''}>${esc(f.texto)}</option>`).join('')}</select></label>` +
                 '<button type="button" class="btn btn-primary" id="lses-consultar">📋 Consultar la lista</button>' +
+                '<div class="lses-cortina" id="lses-cortina" hidden>' +
+                    '<input type="search" id="lses-tribunal-buscar" class="lses-cortina-buscar" role="combobox" aria-expanded="true" aria-controls="lses-cortina-lista"' +
+                        ' aria-autocomplete="list" autocomplete="off" spellcheck="false" aria-label="Buscar tribunal colegiado por nombre, circuito, estado o ciudad"' +
+                        ' placeholder="Nombre, circuito (14), estado o ciudad">' +
+                    '<div id="lses-cortina-lista" class="lses-cortina-lista" role="listbox" aria-label="Tribunales colegiados"></div>' +
+                    '<p id="lses-cortina-cuenta" class="lses-cortina-cuenta" aria-live="polite"></p>' +
+                '</div>' +
             '</div>' +
             '<p class="lses-nota" id="lses-nota"></p>' +
             '<div id="lses-resultado" class="lses-resultado" aria-live="polite"></div>';
         const cambio = () => {
             guardarEleccion({ organismoId: $('lses-tribunal').value, periodo: $('lses-periodo').value, filtro: $('lses-filtro').value });
+            pintarBoton();
             pintarNota();
             consultar({ automatico: true });
         };
         ['lses-tribunal', 'lses-periodo', 'lses-filtro'].forEach(id => $(id).addEventListener('change', cambio));
+        $('lses-tribunal-boton').addEventListener('click', () => (cortinaAbierta() ? cerrarCortina(false) : abrirCortina('')));
+        $('lses-tribunal-boton').addEventListener('keydown', teclaEnBoton);
+        $('lses-tribunal-buscar').addEventListener('input', () => { activoId = null; pintarCortina(); });
+        $('lses-tribunal-buscar').addEventListener('keydown', teclaEnCortina);
+        // Que el buscador no pierda el foco al tocar una opción.
+        $('lses-cortina-lista').addEventListener('mousedown', (ev) => ev.preventDefault());
+        $('lses-cortina-lista').addEventListener('click', (ev) => {
+            const op = ev.target.closest('[role="option"]');
+            if (op) elegirTribunal(op.dataset.id);
+        });
+        $('lses-cortina').addEventListener('focusout', (ev) => {
+            // Con Tab hacia otro control se cierra; si el foco no va a ningún
+            // lado (se ocultó el teclado del celular), sigue abierta.
+            if (ev.relatedTarget && !$('lses-cortina').contains(ev.relatedTarget) && ev.relatedTarget !== $('lses-tribunal-boton')) cerrarCortina(false);
+        });
+        pintarBoton();
         $('lses-consultar').addEventListener('click', () => consultar({ refrescar: !!actual }));
         $('lses-resultado').addEventListener('click', alHacerClic);
         $('lses-resultado').addEventListener('input', (ev) => { if (ev.target.id === 'lses-buscar') pintarLista(); });
@@ -345,6 +455,139 @@
 
     function eleccion() {
         return { organismoId: $('lses-tribunal').value, periodo: $('lses-periodo').value, filtro: $('lses-filtro').value };
+    }
+
+    // ---------- La cortina de tribunales ----------
+
+    /** El botón dice qué tribunal está elegido (el <select> oculto manda). */
+    function pintarBoton() {
+        const sel = $('lses-tribunal');
+        const texto = $('lses-tribunal-texto');
+        if (!sel || !texto) return;
+        const op = sel.selectedOptions && sel.selectedOptions[0];
+        texto.textContent = op ? op.textContent : 'Elige un tribunal colegiado';
+        $('lses-tribunal-boton').title = texto.textContent;
+    }
+
+    function cortinaAbierta() {
+        return !!$('lses-cortina') && !$('lses-cortina').hidden;
+    }
+
+    function abrirCortina(texto) {
+        const cortina = $('lses-cortina');
+        if (!cortina) return;
+        const buscar = $('lses-tribunal-buscar');
+        buscar.value = texto || '';
+        activoId = texto ? null : $('lses-tribunal').value;
+        cortina.hidden = false;
+        $('lses-tribunal-boton').setAttribute('aria-expanded', 'true');
+        pintarCortina();
+        buscar.focus();
+        // Sin texto, la lista se abre donde está el tribunal elegido.
+        const op = activoId ? $('lses-op-' + activoId) : null;
+        if (op) $('lses-cortina-lista').scrollTop = Math.max(0, op.offsetTop - $('lses-cortina-lista').clientHeight / 2);
+        document.addEventListener('click', clicFueraDeCortina, true);
+    }
+
+    function cerrarCortina(devolverFoco) {
+        const cortina = $('lses-cortina');
+        if (!cortina || cortina.hidden) return;
+        cortina.hidden = true;
+        $('lses-tribunal-boton').setAttribute('aria-expanded', 'false');
+        $('lses-tribunal-buscar').removeAttribute('aria-activedescendant');
+        document.removeEventListener('click', clicFueraDeCortina, true);
+        if (devolverFoco) $('lses-tribunal-boton').focus();
+    }
+
+    function clicFueraDeCortina(ev) {
+        if (!ev.target.closest || !ev.target.closest('#lses-cortina, #lses-tribunal-boton')) cerrarCortina(false);
+    }
+
+    /** Los tribunales que coinciden con lo escrito, por grupo, con la cuenta abajo. */
+    function pintarCortina() {
+        const texto = $('lses-tribunal-buscar').value.trim();
+        const vista = buscarTribunales(tribunales, texto);
+        const elegido = $('lses-tribunal').value;
+        const deCancun = tribunales.cancun[0] ? numeroDeCircuito(tribunales.cancun[0].circuito) : null;
+        const grupos = [];
+        if (vista.cancun.length) grupos.push({ titulo: 'Cancún' + (deCancun ? ' · Circuito ' + deCancun : ''), insignia: 'Gratis', clase: 'gratis', ciudades: 1, organos: vista.cancun });
+        vista.otros.forEach(g => grupos.push({ titulo: etiquetaCircuito(g), insignia: 'Premium', clase: 'premium', ciudades: (g.ciudades || []).length, organos: g.organos }));
+
+        const opcion = (o, ciudades) => {
+            const id = String(o.id);
+            // La ciudad, solo si el circuito tiene varias y el nombre no la dice.
+            const ciudad = ciudades > 1 && o.ciudad && !sinAcentos(o.nombre).includes(sinAcentos(o.ciudad)) ? o.ciudad : '';
+            return `<div role="option" id="lses-op-${esc(id)}" data-id="${esc(id)}" class="lses-op" aria-selected="${id === elegido}">` +
+                esc(o.nombre) + (ciudad ? '<small>' + esc(ciudad) + '</small>' : '') + '</div>';
+        };
+        $('lses-cortina-lista').innerHTML = grupos.map((g, i) =>
+            `<div role="group" aria-labelledby="lses-grupo-${i}">` +
+                `<div class="lses-grupo" id="lses-grupo-${i}"><span>${esc(g.titulo)}</span><span class="lses-insignia ${g.clase}">${g.insignia}</span></div>` +
+                g.organos.map(o => opcion(o, g.ciudades)).join('') +
+            '</div>').join('');
+
+        const cuantos = (l) => l.cancun.length + l.otros.reduce((n, g) => n + g.organos.length, 0);
+        const visibles = cuantos(vista);
+        $('lses-cortina-cuenta').textContent = !texto
+            ? cuantos(tribunales) + ' tribunales colegiados'
+            : visibles
+                ? visibles + (visibles === 1 ? ' tribunal coincide' : ' tribunales coinciden') + ' con «' + texto + '»'
+                : 'Ninguno coincide con «' + texto + '». Prueba con el número del circuito (p. ej. 14), el estado o la ciudad.';
+
+        // Al escribir, Enter elige el primero que coincide.
+        const ops = $('lses-cortina-lista').querySelectorAll('[role="option"]');
+        if (!activoId || !$('lses-op-' + activoId)) activoId = ops.length && texto ? ops[0].dataset.id : null;
+        marcarActivo(activoId);
+    }
+
+    /** Resalta una opción y la deja a la vista, sin mover la página. */
+    function marcarActivo(id) {
+        activoId = id;
+        const lista = $('lses-cortina-lista');
+        const buscar = $('lses-tribunal-buscar');
+        lista.querySelectorAll('.lses-op.activa').forEach(x => x.classList.remove('activa'));
+        const op = id ? $('lses-op-' + id) : null;
+        if (!op) { buscar.removeAttribute('aria-activedescendant'); return; }
+        op.classList.add('activa');
+        buscar.setAttribute('aria-activedescendant', op.id);
+        // El encabezado del circuito se queda fijo arriba: que no la tape.
+        const encabezado = op.parentElement.querySelector('.lses-grupo');
+        const alto = encabezado ? encabezado.offsetHeight : 0;
+        if (op.offsetTop - alto < lista.scrollTop) lista.scrollTop = op.offsetTop - alto;
+        else if (op.offsetTop + op.offsetHeight > lista.scrollTop + lista.clientHeight) lista.scrollTop = op.offsetTop + op.offsetHeight - lista.clientHeight;
+    }
+
+    function elegirTribunal(id) {
+        const sel = $('lses-tribunal');
+        cerrarCortina(true);
+        if (!sel || id == null || sel.value === String(id) || ![...sel.options].some(o => o.value === String(id))) return;
+        sel.value = String(id);
+        pintarBoton();
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function teclaEnCortina(ev) {
+        const ops = [...$('lses-cortina-lista').querySelectorAll('[role="option"]')];
+        const i = ops.findIndex(o => o.dataset.id === activoId);
+        if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            if (!ops.length) return;
+            const j = ev.key === 'ArrowDown' ? Math.min(ops.length - 1, i + 1) : Math.max(0, i - 1);
+            marcarActivo(ops[j].dataset.id);
+        } else if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (ops[i]) elegirTribunal(ops[i].dataset.id);
+        } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            cerrarCortina(true);
+        }
+    }
+
+    function teclaEnBoton(ev) {
+        if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); abrirCortina(''); return; }
+        // Escribir sobre el campo cerrado empieza la búsqueda, como en un menú normal.
+        if (ev.key.length === 1 && ev.key !== ' ' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) { ev.preventDefault(); abrirCortina(ev.key); }
     }
 
     function pintarNota() {
@@ -386,6 +629,7 @@
      * pone en el buscador al terminar (lo usa el asistente).
      */
     async function consultar(opciones = {}) {
+        pintarBoton();
         const e = eleccion();
         guardarEleccion(e);
         const libre = esLibre(e.organismoId);
