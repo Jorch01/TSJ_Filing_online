@@ -119,10 +119,14 @@ function crearEntorno() {
         if (!tope) throw new Error(`No se encontró ${nombre} (¿se renombró?)`);
         vm.runInContext(tope[0].trim(), sandbox, { filename: 'voice-assistant.js:' + nombre });
     }
-    for (const nombre of ['normalizar', 'textoLimpio', 'matchJuzgadoTSJ', 'accCrearExpediente', 'accEditarExpediente']) {
+    for (const nombre of ['normalizar', 'textoLimpio', 'matchJuzgadoTSJ', 'carpetaDelPlan', 'accCrearExpediente', 'accEditarExpediente']) {
         vm.runInContext(extraerIndentado(voz, nombre, 'voice-assistant.js'),
             sandbox, { filename: 'voice-assistant.js:' + nombre });
     }
+    // La etiqueta (carpeta) que pueden llevar al crearse o editarse; aquí no
+    // se pide ninguna (se prueba en test_voz_etiquetas.js).
+    vm.runInContext(extraerSeccionVoz(voz, 'ETIQUETAS (CARPETAS)'),
+        sandbox, { filename: 'voice-assistant.js:etiquetas' });
     vm.runInContext(extraerSeccionVoz(voz, 'BÚSQUEDAS EN ESTRADOS'),
         sandbox, { filename: 'voice-assistant.js:búsquedas' });
     // Y cómo se acomoda lo que contesta el modelo antes de llegar aquí.

@@ -88,6 +88,8 @@ function crearSandbox({ falla } = {}) {
         },
         obtenerCarpetas: async () => copia(estado.carpetas),
         obtenerCarpeta: async (id) => copia(estado.carpetas.find(c => c.id === id) || null),
+        agregarCarpeta: async (c) => { const id = ++secuencia; estado.carpetas.push({ ...copia(c), id, fechaCreacion: new Date().toISOString() }); return id; },
+        eliminarCarpeta: async (id) => { estado.carpetas = estado.carpetas.filter(c => c.id !== id); },
         agregarNota: async (n) => {
             if (falla && falla.nota && n.expedienteId === falla.nota) throw new Error('la base no respondió');
             const id = ++secuencia; estado.notas.push({ ...copia(n), id }); return id;
@@ -120,9 +122,11 @@ function crearSandbox({ falla } = {}) {
     for (const n of ['normalizar', 'pad', 'normalizarHora', 'fechaLocalISO', 'textoLimpio', 'toast',
                      'registrarDeshacer', 'accDeshacer', 'revertirEntrada', 'enLote', 'ErrorAviso', 'ErrorEleccion',
                      'resolverExpedienteDeParametros', 'accCrearEvento', 'accCrearPendiente', 'accCrearNota',
-                     'accMoverACarpeta', 'accArchivarExpediente']) {
+                     'carpetaDelPlan', 'accMoverACarpeta', 'accArchivarExpediente']) {
         vm.runInContext(extraerIndentado(VOZ, n), sb, { filename: 'voice-assistant.js:' + n });
     }
+    // Qué carpeta (la "etiqueta") se pone, y con qué color si es nueva.
+    vm.runInContext(extraerSeccion(VOZ, 'ETIQUETAS (CARPETAS)'), sb, { filename: 'voice-assistant.js:etiquetas' });
     vm.runInContext(extraerSeccion(VOZ, 'VARIAS ACCIONES A LA VEZ'), sb, { filename: 'voice-assistant.js:varias' });
     // Cómo se acomoda lo que contesta el modelo, y qué acciones son búsquedas.
     vm.runInContext(extraerSeccion(VOZ, 'ÓRDENES DEL MODELO'), sb, { filename: 'voice-assistant.js:órdenes' });

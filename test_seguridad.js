@@ -91,12 +91,16 @@ const archivosDe = (dir, ext) => fs.readdirSync(path.join(DOCS, dir)).filter(f =
         // El resumen lo escribe el modelo; lo que dicte o pegue el usuario
         // puede torcerlo. La confirmación tiene que nombrar la acción real.
         const voz = leer('js/voice-assistant.js');
-        const ini = voz.indexOf('    const ETIQUETAS_CONFIRMACION');
+        // Desde las etiquetas (carpetas): la confirmación enseña la que se decidió.
+        const ini = voz.indexOf('// ==================== ETIQUETAS (CARPETAS)');
         const fin = voz.indexOf('// ==================== EJECUTORES DE ACCIONES');
-        verificar('existe la sección del texto de la confirmación', ini > 0 && fin > ini);
+        const claves = /^ {4}const CLAVES_CARPETA = .*$/m.exec(voz);
+        const limpio = /^ {4}function textoLimpio\(v\) \{[\s\S]*?^ {4}\}$/m.exec(voz);
+        verificar('existe la sección del texto de la confirmación',
+            ini > 0 && fin > ini && voz.indexOf('    const ETIQUETAS_CONFIRMACION') > ini && !!claves && !!limpio);
         const ctx = {};
         vm.createContext(ctx);
-        vm.runInContext(voz.slice(ini, fin) + '\nthis.t = textoDeConfirmacion;', ctx);
+        vm.runInContext([claves[0], limpio[0], voz.slice(ini, fin)].join('\n') + '\nthis.t = textoDeConfirmacion;', ctx);
         const r = ctx.t('archivar_expediente', 'Crear una nota de recordatorio', {});
         verificar('un resumen engañoso no esconde que se va a archivar', /^Archivar un expediente: /.test(r.resumen), r.resumen);
         const e = ctx.t('editar_expediente', 'Agregar comentario', { cambios: { nombre: 'Otro cliente', comentario: '' } });
@@ -108,6 +112,24 @@ const archivosDe = (dir, ext) => fs.readdirSync(path.join(DOCS, dir)).filter(f =
         const sinEtiqueta = mutantes.filter(a => !['editar_evento', 'eliminar_evento'].includes(a) && !ctx.t(a, '', {}).resumen.indexOf('Ejecutar:'));
         verificar('toda acción que modifica datos tiene su etiqueta', mutantes.length > 0 && sinEtiqueta.length === 0, sinEtiqueta.join(', '));
         verificar('la confirmación usa textoDeConfirmacion', /textoDeConfirmacion\(accion, r\.resumen, p\)/.test(voz));
+
+        // La etiqueta (carpeta) sale de lo decidido, no de lo que redacte el modelo.
+        const nueva = { carpeta: { nueva: true, nombre: 'Grupo Sol', color: '#b15307', nombreColor: 'naranja' } };
+        const cn = ctx.t('crear_expediente', 'Crear el expediente sin etiqueta', { valor: '1/2026' }, nueva);
+        verificar('un resumen que dice "sin etiqueta" no esconde la que se va a crear',
+            cn.detalles.includes('Etiqueta nueva: 📁 Grupo Sol, en naranja'), JSON.stringify(cn.detalles));
+        const sn = ctx.t('crear_expediente', 'Crear el expediente con la etiqueta Zafiro', { valor: '1/2026', carpeta: 'Zafiro' }, { carpeta: null });
+        verificar('un resumen que promete una etiqueta no la inventa si no se va a poner',
+            sn.detalles.includes('Etiqueta: ninguna'), JSON.stringify(sn.detalles));
+        const ed = ctx.t('editar_expediente', 'Solo cambiar el comentario',
+            { cambios: { comentario: 'x', carpeta: 'Otra', carpetaId: 3 } }, { carpeta: { id: 1, nombre: 'Zafiro vs Constructora Sol' } });
+        verificar('al editar, la etiqueta es la decidida y no las claves que mandó el modelo',
+            ed.detalles.includes('Etiqueta: 📁 Zafiro vs Constructora Sol') && !ed.detalles.some(d => /^carpeta/.test(d)), JSON.stringify(ed.detalles));
+        const mv = ctx.t('mover_a_carpeta', 'Crear una nota', {}, { carpeta: { quitar: true } });
+        verificar('quitar la etiqueta se dice, aunque el resumen diga otra cosa',
+            /^Cambiar la etiqueta \(carpeta\) de un expediente: /.test(mv.resumen) && mv.detalles.includes('Etiqueta: se le quita la que tenga'),
+            JSON.stringify(mv));
+        verificar('las etiquetas usan textoDeConfirmacion con lo decidido', /textoDeConfirmacion\(accion, r\.resumen, p, plan\)/.test(voz));
     }
 
     console.log('\nColores que vienen de los datos');

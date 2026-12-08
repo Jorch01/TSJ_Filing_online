@@ -4232,6 +4232,140 @@ async function probarAsistenteOrdenesDelModelo(navegador) {
 }
 
 /**
+ * «Crea el expediente para el cliente y agrégale la etiqueta, es el asunto de
+ * Zafiro»: la etiqueta ya existía y el expediente se creó sin ella. La
+ * etiqueta es la carpeta: la que ya existe se pone aunque se nombre a medias,
+ * la que no existe se crea con un color que no esté tomado, y la confirmación
+ * dice cuál se pone de verdad. Un solo «deshaz» quita también la que se creó.
+ */
+async function probarAsistenteEtiquetas(navegador) {
+    console.log('\nAsistente: etiquetas (carpetas) de los expedientes');
+    const contexto = await navegador.newContext({ viewport: { width: 1280, height: 850 } });
+    await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); localStorage.setItem('voz_tts_activado', '0'); } catch (e) {} });
+    const page = await contexto.newPage();
+    const errores = [];
+    page.on('pageerror', e => errores.push(e.message));
+    const JUZGADO = 'JUZGADO PRIMERO CIVIL CANCUN';
+    // El modelo simulado: contesta, en orden, lo que se le dé; anota qué vio.
+    const contestara = (...respuestas) => page.evaluate((rs) => {
+        window.__llamadas = [];
+        window.llamarIA = async (prompt, op) => {
+            window.__llamadas.push({ sistema: op.sistema, historial: op.historial.map(m => m.content) });
+            return JSON.stringify(rs[Math.min(window.__llamadas.length - 1, rs.length - 1)]);
+        };
+    }, respuestas);
+    const ordenar = async (texto) => {
+        await page.fill('#voz-input', texto);
+        await page.click('#voz-enviar');
+    };
+    const confirmacion = async () => {
+        await page.waitForSelector('#voz-confirmacion', { state: 'visible', timeout: 8000 });
+        return page.textContent('#voz-confirmacion');
+    };
+    const confirmar = async () => { await page.click('#voz-btn-confirmar'); await page.waitForTimeout(1200); };
+    const ultimoMensaje = () => page.evaluate(() => {
+        const m = [...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop();
+        return m ? m.textContent.trim() : '';
+    });
+    // La etiqueta como se ve en la lista de expedientes (el 📁 se pinta como ícono).
+    const etiquetaEnLista = (id) => page.evaluate((id) => {
+        const b = document.querySelector(`#lista-expedientes [data-id="${id}"] .carpeta-badge`);
+        return b ? { texto: b.textContent.replace('📁', '').trim(), color: (/;\s*color:\s*(#[0-9a-f]{6})/i.exec(b.getAttribute('style')) || [])[1] } : null;
+    }, id);
+    // La confirmación sin los emojis, que también se pintan como íconos.
+    const confirmacionEnTexto = async () => (await confirmacion()).replace(/📁/g, '').replace(/\s+/g, ' ');
+    const nCarpetas = () => page.evaluate(async () => (await obtenerCarpetas()).length);
+    try {
+        await page.goto(`http://localhost:${PUERTO}/index.html`, { waitUntil: 'load' });
+        await page.waitForFunction(() => typeof crearExpedienteCore === 'function' && typeof db !== 'undefined' && !!db, { timeout: 15000 });
+        await page.waitForTimeout(800);
+        const ids = await page.evaluate(async (juzgado) => {
+            await guardarConfig('ia_api_key', 'CLAVE-DE-PRUEBA');
+            const zafiro = await agregarCarpeta({ nombre: 'Zafiro vs Constructora Sol', color: '#2f67e2' }); // azul
+            await agregarCarpeta({ nombre: 'AHO', color: '#cb2b29' }); // rojo
+            await cargarCarpetasUI();
+            const exp78 = await crearExpedienteCore({ numero: '78/2024', institucion: 'TSJ', juzgado });
+            return { zafiro, exp78 };
+        }, JUZGADO);
+        await page.click('#voz-fab');
+        await page.waitForSelector('#voz-input', { state: 'visible' });
+
+        // 1) El caso real. El modelo contesta primero sin la etiqueta, aunque
+        //    su resumen la menciona (así se perdió), y luego la nombra a medias.
+        const CREAR = { accion: 'crear_expediente', faltan_datos: false, pregunta: null,
+            resumen: 'Crear el expediente 345/2026 para Juan Pérez con la etiqueta del asunto de Zafiro',
+            parametros: { tipoRegistro: 'numero', valor: '345/2026', institucion: 'TSJ', juzgado: JUZGADO, cliente: 'Juan Pérez', carpetaId: null } };
+        await contestara(CREAR, { ...CREAR, parametros: { ...CREAR.parametros, etiqueta: 'asunto de zafiro' } });
+        await ordenar('crea el expediente 345/2026 del primero civil de Cancún para el cliente Juan Pérez y agrégale la etiqueta, es el asunto de zafiro');
+        let conf = await confirmacionEnTexto();
+        verificar('etiquetas: la que ya existe se pone aunque se diga a medias', conf.includes('Etiqueta: Zafiro vs Constructora Sol'), conf);
+        verificar('etiquetas: la confirmación dice también el cliente', conf.includes('Cliente: Juan Pérez'), conf);
+        const vio = await page.evaluate(() => window.__llamadas.map(l => l.historial[l.historial.length - 1]));
+        verificar('etiquetas: si el modelo la olvida, se le pide que la ponga', vio.length === 2 && /no la pusiste en "carpeta"/.test(vio[1]), JSON.stringify(vio));
+        const sistema = await page.evaluate(() => window.__llamadas[0].sistema);
+        verificar('etiquetas: el modelo sabe que la etiqueta es la carpeta y ve las que hay',
+            /ETIQUETA = CARPETA/.test(sistema) && sistema.includes('"nombre":"Zafiro vs Constructora Sol"'));
+        await confirmar();
+        const creado = await page.evaluate(async () => (await obtenerExpedientes()).find(e => e.numero === '345/2026') || null);
+        igual('etiquetas: el expediente queda con su etiqueta y su cliente', creado && [creado.carpetaId, creado.cliente], [ids.zafiro, 'Juan Pérez']);
+        igual('etiquetas: sin crear otra carpeta', await nCarpetas(), 2);
+        const fin = await ultimoMensaje();
+        verificar('etiquetas: lo dice al terminar', /con la etiqueta “Zafiro vs Constructora Sol”/.test(fin), fin);
+        igual('etiquetas: y se ve en la lista, con su color', creado && await etiquetaEnLista(creado.id), { texto: 'Zafiro vs Constructora Sol', color: '#2f67e2' });
+
+        // 2) Una que no existe: se crea con un color libre (azul y rojo ya están tomados).
+        await contestara({ accion: 'mover_a_carpeta', faltan_datos: false, pregunta: null, resumen: 'Ponerle la etiqueta Grupo Sol al 78/2024',
+            parametros: { expedienteId: null, expedienteRef: '78/2024', carpeta: 'Grupo Sol' } });
+        await ordenar('ponle la etiqueta Grupo Sol al 78/2024');
+        conf = await confirmacionEnTexto();
+        verificar('etiqueta nueva: avisa que la crea y en qué color', conf.includes('Etiqueta nueva: Grupo Sol, en verde'), conf);
+        igual('etiqueta nueva: antes de confirmar no se crea', await nCarpetas(), 2);
+        await confirmar();
+        const nueva = await page.evaluate(async (id) => {
+            const c = (await obtenerCarpetas()).find(x => x.nombre === 'Grupo Sol');
+            const e = await obtenerExpediente(id);
+            return c ? { color: c.color, puesta: e.carpetaId === c.id } : null;
+        }, ids.exp78);
+        igual('etiqueta nueva: se crea en el primer color libre y se le pone', nueva, { color: '#0a883f', puesta: true });
+        igual('etiqueta nueva: se ve en la lista sin recargar', await etiquetaEnLista(ids.exp78), { texto: 'Grupo Sol', color: '#0a883f' });
+
+        // 3) «Deshaz lo último» quita la etiqueta y la carpeta que se creó.
+        await contestara({ accion: 'deshacer', parametros: {}, faltan_datos: false, pregunta: null, resumen: 'Deshacer' });
+        await ordenar('deshaz lo último');
+        await page.waitForTimeout(1200);
+        const tras = await page.evaluate(async (id) => ({
+            carpetas: (await obtenerCarpetas()).map(c => c.nombre).sort(),
+            carpetaId: (await obtenerExpediente(id)).carpetaId ?? null
+        }), ids.exp78);
+        igual('deshacer: un solo paso quita la etiqueta y la carpeta nueva', tras, { carpetas: ['AHO', 'Zafiro vs Constructora Sol'], carpetaId: null });
+        igual('deshacer: y ya no se ve en la lista', await etiquetaEnLista(ids.exp78), null);
+
+        // 4) Un nombre que encaja con dos: pregunta cuál, sin hacer nada.
+        await page.evaluate(async () => {
+            await agregarCarpeta({ nombre: 'Pérez Ruiz', color: '#0a883f' });       // verde
+            await agregarCarpeta({ nombre: 'Pérez vs IMSS', color: '#b15307' });    // naranja
+            await cargarCarpetasUI();
+        });
+        await contestara({ accion: 'mover_a_carpeta', faltan_datos: false, pregunta: null, resumen: 'Etiquetar el 78/2024 como Pérez',
+            parametros: { expedienteRef: '78/2024', carpeta: 'Pérez' } });
+        await ordenar('ponle la etiqueta Pérez al 78/2024');
+        await page.waitForFunction(() => /etiquetas:/.test(([...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop() || {}).textContent || ''), null, { timeout: 8000 });
+        const pregunta = await ultimoMensaje();
+        verificar('dos que encajan: pregunta cuál', /“Pérez” puede ser 2 etiquetas/.test(pregunta) && pregunta.includes('Pérez Ruiz') && pregunta.includes('Pérez vs IMSS'), pregunta);
+        igual('dos que encajan: no pide confirmar ni cambia nada',
+            [await page.isVisible('#voz-confirmacion'), await page.evaluate(async (id) => (await obtenerExpediente(id)).carpetaId ?? null, ids.exp78)], [false, null]);
+
+        // 5) El formulario de carpetas también propone un color libre.
+        await page.evaluate(() => abrirGestionCarpetas());
+        await page.waitForSelector('#nueva-carpeta-color', { state: 'attached', timeout: 5000 });
+        igual('formulario: propone el siguiente color libre (morado)', await page.inputValue('#nueva-carpeta-color'), '#894ace');
+        igual('sin errores de JavaScript', errores, []);
+    } finally {
+        await contexto.close();
+    }
+}
+
+/**
  * Dos asuntos del PJF con el mismo número ante el mismo órgano pero de distinto
  * tipo de asunto (un amparo directo y un recurso de revisión 577/2026 del mismo
  * tribunal) son asuntos distintos. El barrido de duplicados, que corre en cada
@@ -7346,6 +7480,7 @@ async function main() {
         await probarAsistenteVarias(navegador);
         await probarAsistenteVariosEstrados(navegador);
         await probarAsistenteOrdenesDelModelo(navegador);
+        await probarAsistenteEtiquetas(navegador);
         await probarAsuntosConMismoNumero(navegador);
         await probarImportacionPorTipoDeAsunto(navegador);
         await probarVinculoDeAnalisisIA(navegador);

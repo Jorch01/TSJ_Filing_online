@@ -141,7 +141,7 @@ const NECESARIO_DE_APP = [
     // Importación
     '_TIPOS_CSV_NUMERO', '_TIPOS_CSV_NOMBRE', '_tipoBusquedaDesdeCSV',
     '_esFilaEjemploTemplate', '_claveExpediente', '_tipoAsuntoParaImportar', '_claveAsuntoDeFila',
-    '_casarExistenteConAsunto', '_claveNombreCarpetaLocal',
+    '_casarExistenteConAsunto', '_claveNombreCarpetaLocal', '_colorSugeridoCarpeta',
     '_resolverCarpetasDeImportacion', '_aplicarLimitePlanAImportacion',
     'mostrarInformeImportacion', '_PRIORIDADES_CSV', '_TIPOS_EVENTO_CSV',
     '_extrasDeFila', 'importarExpedientes', '_contarPorInstitucion',
