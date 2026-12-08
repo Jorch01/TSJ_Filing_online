@@ -15,6 +15,9 @@
  *   - que se pregunta primero al calendario y solo se piden los días con
  *     sesión, ordinaria y extraordinaria; de pocas en pocas, con un reintento,
  *     y que una llamada caída va a "errores" sin tumbar lo demás;
+ *   - que si SISE no contesta la consulta se rinde pronto (sin reintentos,
+ *     sin pedir todos los días hábiles, con un tiempo total) en vez de
+ *     tener a la app esperando minutos;
  *   - que el resultado se recuerda 6 horas y ?refresh=1 lo salta;
  *   - que cada expediente se busca con su tipo de asunto (en una misma lista
  *     hay quejas, revisiones y amparos directos con el mismo número);
@@ -132,6 +135,8 @@ const expedientes = (texto) => W.sesLeerExpedientes(texto).porOrganismo;
 const pedir = (sise, consulta, env, ahora) => W.atenderSesiones(
     new URL('https://proxy.test/api/sesiones?' + consulta), env || {}, deps(sise, ahora));
 const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
+/** Una llamada que nunca responde: solo termina cuando la corta su tiempo de espera. */
+const colgada = (l) => new Promise((_, no) => l.senal.addEventListener('abort', () => no(new Error('aborted'))));
 
 (async () => {
     console.log('\nDías hábiles');
@@ -324,10 +329,10 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
         verificar('por POST, a la ruta de la lista', reportes(sise).every(l => l.metodo === 'POST' && l.url === 'https://www.dgej.cjf.gob.mx/SiseInternet/Reportes/ListaSesion/ReporteSesion.aspx'));
         igual('como JSON', reportes(sise)[0].cabeceras['Content-Type'], 'application/json; charset=utf-8');
         verificar('con el User-Agent de un navegador', /^Mozilla\/5\.0 .*Chrome\/\d+/.test(reportes(sise)[0].cabeceras['User-Agent']));
-        verificar('cada llamada con su tiempo de espera de 20 segundos', sise.llamadas.every(l => l.senal && typeof l.senal.aborted === 'boolean') && W.SESIONES.timeoutMs === 20000);
+        verificar('cada llamada con su tiempo de espera de 15 segundos', sise.llamadas.every(l => l.senal && typeof l.senal.aborted === 'boolean') && W.SESIONES.timeoutMs === 15000);
         verificar('nunca más de 3 a la vez', sise.maxALaVez <= 3 && sise.maxALaVez >= 2, 'a la vez: ' + sise.maxALaVez);
         verificar('y con una pausa entre una y otra', pausas.length >= 3 && pausas.every(ms => ms >= 250), JSON.stringify(pausas));
-        igual('el resumen cuenta lo hecho', r.resumen, { organismos: 1, expedientes: 3, listasConsultadas: 6, listasFallidas: 0, llamadas: 7 });
+        igual('el resumen cuenta lo hecho', r.resumen, { organismos: 1, expedientes: 3, listasConsultadas: 6, listasFallidas: 0, llamadas: 7, sinRespuesta: 0 });
     }
     {
         const sise = siseFalso();
@@ -380,14 +385,18 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
     }
     {
         // Una llamada que nunca responde: la corta el tiempo de espera.
+        const antes = W.SESIONES.timeoutMs;
         W.SESIONES.timeoutMs = 40;
-        const sise = siseFalso((l) => (l.cuerpo.Fecha === '09/11/2026' && l.cuerpo.TipoSesion === '20651'
-            ? new Promise((_, no) => l.senal.addEventListener('abort', () => no(new Error('aborted')))) : undefined));
+        const sise = siseFalso((l) => (l.cuerpo.Fecha === '09/11/2026' && l.cuerpo.TipoSesion === '20651' ? colgada(l) : undefined));
         const r = await consultar(sise, { porOrganismo: expedientes('462:677/2023') });
-        W.SESIONES.timeoutMs = 20000;
+        W.SESIONES.timeoutMs = antes;
         igual('una llamada colgada se corta y se reporta; lo demás sale',
             [r.errores.map(e => e.fecha + ': ' + e.mensaje), r.sesiones.map(s => s.expediente)],
             [['2026-11-09: SISE no respondió en 0.04 segundos'], ['677/2023']]);
+        igual('y no se reintenta: otra llamada solo duplicaría la espera',
+            sise.llamadas.filter(l => l.cuerpo.Fecha === '09/11/2026' && l.cuerpo.TipoSesion === '20651').length, 1);
+        igual('queda marcada como "sin respuesta", y una sola no detiene lo demás',
+            [r.errores[0].sinRespuesta, r.resumen.sinRespuesta, reportes(sise).length], [true, 1, 6]);
     }
     {
         const sise = siseFalso((l) => { if (l.esCalendario) throw new Error('calendario caído'); });
@@ -412,6 +421,87 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
         verificar('el máximo deja margen bajo las 50 subpeticiones del plan gratuito (el KV también cuenta)', W.SESIONES.maxLlamadas + 2 < 50);
     }
 
+    console.log('\nCuando SISE no contesta, la consulta se rinde pronto');
+    {
+        const antes = W.SESIONES.timeoutMs;
+        W.SESIONES.timeoutMs = 40;
+        const sise = siseFalso((l) => colgada(l));
+        const inicio = Date.now();
+        const r = await consultar(sise, { porOrganismo: expedientes('462:677/2023') });
+        const tardo = Date.now() - inicio;
+        W.SESIONES.timeoutMs = antes;
+        igual('si el calendario no contesta, no se piden los 20 días hábiles: una sola llamada', [sise.llamadas.length, reportes(sise).length], [1, 0]);
+        igual('el mes queda anotado como no revisado', r.errores,
+            [{ etapa: 'calendario', organismoId: '462', mes: '2026-11', mensaje: 'SISE no respondió en 0.04 segundos', nota: 'No se revisaron los días de ese mes', sinRespuesta: true }]);
+        igual('y la respuesta, incompleta y sin asuntos', [r.completo, r.sesiones, r.resumen.sinRespuesta], [false, [], 1]);
+        verificar('en lo que tarda una sola espera, no minutos', tardo < 1000, tardo + ' ms');
+    }
+    {
+        const antes = W.SESIONES.timeoutMs;
+        W.SESIONES.timeoutMs = 40;
+        const sise = siseFalso((l) => (l.esCalendario ? undefined : colgada(l)));
+        // Con una pausa de verdad entre una lista y la siguiente, como en el worker.
+        const r = await W.sesConsultar({ porOrganismo: expedientes('462:677/2023'), desde: '2026-11-09', hasta: '2026-11-20', filtro: 'sesion' },
+            { fetch: sise.fetch, esperar: () => new Promise(ok => setTimeout(ok, 5)), cuenta: { hechas: 0 } });
+        W.SESIONES.timeoutMs = antes;
+        // Las 3 primeras salen a la vez y se cuelgan; con 2 sin respuesta ya
+        // no se pide ninguna más.
+        igual('tras ' + W.SESIONES.maxSinRespuesta + ' llamadas sin respuesta ya no se le pide nada más a SISE', [reportes(sise).length, sise.llamadas.length], [3, 4]);
+        verificar('las que no se pidieron se reportan, con su día, como "SISE dejó de responder"',
+            r.errores.length === 6 && r.errores.filter(e => e.mensaje === 'No se consultó: SISE dejó de responder').length === 3 &&
+            r.errores.every(e => e.etapa === 'reporte' && e.sinRespuesta === true && e.fecha), JSON.stringify(r.errores));
+        igual('incompleta, con las 3 sin respuesta en el resumen', [r.completo, r.resumen.listasFallidas, r.resumen.sinRespuesta], [false, 6, 3]);
+    }
+    {
+        // Un SISE lento que sí contesta: cada llamada "tarda" 30 s en un reloj
+        // de mentira. El tiempo de la consulta (40 s) se acaba tras el
+        // calendario y las 3 primeras listas.
+        let reloj = Date.parse('2026-11-10T18:00:00Z');
+        const sise = siseFalso((l) => { reloj += 30000; });
+        const r = await W.sesConsultar({ porOrganismo: expedientes('462:677/2023'), desde: '2026-11-09', hasta: '2026-11-20', filtro: 'sesion' },
+            { fetch: sise.fetch, esperar: async () => {}, ahora: () => reloj, cuenta: { hechas: 0, sinRespuesta: 0, limite: reloj + W.SESIONES.presupuestoMs } });
+        igual('con el tiempo de la consulta acabado no se pide nada más', [sise.llamadas.length, reportes(sise).length], [4, 3]);
+        igual('lo que sí llegó se entrega', r.sesiones.map(s => s.expediente), ['677/2023']);
+        verificar('y lo que faltó se reporta como tal, incompleto',
+            r.completo === false && r.errores.length === 3 && r.errores.every(e => e.mensaje === 'No se consultó: se acabó el tiempo de la consulta' && e.sinRespuesta),
+            JSON.stringify(r.errores));
+        verificar('el tiempo total de una consulta deja margen a la espera de la app (60 s)', W.SESIONES.presupuestoMs <= 45000 && W.SESIONES.timeoutMs < W.SESIONES.presupuestoMs);
+        verificar('y la tarjeta «Mis sesiones» espera un minuto como mucho, más de lo que tarda el proxy en rendirse',
+            App.CONFIG.esperaMs <= 60000 && App.CONFIG.esperaMs >= W.SESIONES.presupuestoMs + 10000, App.CONFIG.esperaMs);
+    }
+    {
+        // Un error de verdad justo cuando se acaba el tiempo: el reintento no
+        // se hace, pero se informa el error real, no "se acabó el tiempo".
+        let reloj = Date.parse('2026-11-10T18:00:00Z');
+        const sise = siseFalso((l) => {
+            if (l.esCalendario) return undefined;
+            reloj += 50000;
+            return respuesta('Service Unavailable', 503);
+        });
+        const r = await W.sesConsultar({ porOrganismo: expedientes('462:677/2023'), desde: '2026-11-09', hasta: '2026-11-13', filtro: 'sesion' },
+            { fetch: sise.fetch, esperar: async () => {}, ahora: () => reloj, cuenta: { hechas: 0, sinRespuesta: 0, limite: reloj + W.SESIONES.presupuestoMs } });
+        verificar('si el reintento ya no cabe, el error que se reporta es el de SISE',
+            r.errores.some(e => e.mensaje === 'SISE respondió con error 503' && !e.sinRespuesta), JSON.stringify(r.errores));
+    }
+    {
+        // El endpoint entero, con un SISE colgado: cada espera se recorta a lo
+        // que le queda a la consulta, y lo incompleto no se recuerda.
+        W.sesMemoria.clear();
+        const antes = W.SESIONES.presupuestoMs;
+        W.SESIONES.presupuestoMs = 60;
+        const sise = siseFalso((l) => colgada(l));
+        const inicio = Date.now();
+        const r = await pedir(sise, 'lista=944');
+        const tardo = Date.now() - inicio;
+        const otra = await pedir(sise, 'lista=944');
+        W.SESIONES.presupuestoMs = antes;
+        igual('responde 200, incompleta, sin asuntos y diciendo que SISE no contestó',
+            [r.status, r.datos.completo, r.datos.sesiones.length, r.datos.errores[0].mensaje, r.datos.errores[0].sinRespuesta, r.datos.resumen.sinRespuesta],
+            [200, false, 0, 'SISE no respondió en 0.06 segundos', true, 1]);
+        verificar('la espera de cada llamada nunca pasa del tiempo que le queda a la consulta', tardo < 1000, tardo + ' ms');
+        igual('y no se recuerda: la siguiente vuelve a preguntar a SISE', [otra.datos.cache, sise.llamadas.length], [false, 2]);
+    }
+
     console.log('\nEl endpoint GET /api/sesiones');
     {
         W.sesMemoria.clear();
@@ -419,8 +509,8 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
         const r = await pedir(sise, 'exp=462:677/2023');
         igual('sin fechas: del lunes de esta semana al viernes de la siguiente', [r.status, r.datos.desde, r.datos.hasta, r.datos.filtro], [200, '2026-11-09', '2026-11-20', 'sesion']);
         igual('la respuesta trae sesiones, errores y resumen',
-            Object.keys(r.datos), ['version', 'desde', 'hasta', 'filtro', 'generado', 'cache', 'completo', 'sesiones', 'errores', 'resumen']);
-        igual('y la versión, para que la app sepa que este proxy entiende tipos de asunto', r.datos.version, 2);
+            Object.keys(r.datos), ['version', 'modo', 'desde', 'hasta', 'filtro', 'generado', 'cache', 'completo', 'sesiones', 'errores', 'resumen']);
+        igual('y la versión (desde la 2 entiende tipos de asunto; desde la 3, la lista completa) y el modo', [r.datos.version, r.datos.modo], [3, 'expedientes']);
         igual('cada sesión, con los campos acordados', Object.keys(r.datos.sesiones[0]),
             ['expediente', 'tipoAsunto', 'organismoId', 'neun', 'fechaSesion', 'tipoSesion', 'ponente', 'secretario', 'resultado', 'sentencia', 'autoridad', 'coincidencia']);
         igual('y dice cuándo se generó', r.datos.generado, '2026-11-10T18:00:00.000Z');
@@ -604,6 +694,35 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
             const dePremium = await pedirCuota('busqueda', { codigo: 'BUENA', dispositivoId: 'D' });
             igual('cualquier pase dado a una licencia vigente sirve', (await llamar(CONSULTA, conCuotas, { pase: dePremium.datos.pase })).status, 200);
 
+            // ---- La lista completa de un tribunal (?lista=) ----
+            const LISTA_462 = '/api/sesiones?desde=2026-11-09&hasta=2026-11-20&lista=462';
+            const antesLibre = sise.llamadas.length;
+            const libre = await llamar(LISTA_462, conCuotas);
+            igual('lista completa de un colegiado de Cancún: sin pase y sin Premium, responde', [libre.status, libre.datos.modo, libre.datos.organismoId], [200, 'lista', '462']);
+            igual('y trae TODOS los asuntos listados (la sesión del 12/11 tiene 41)', libre.datos.sesiones.length, 41);
+            verificar('cada uno con número, tipo, ponente y fecha, sin "coincidencia" (no es de nadie)',
+                libre.datos.sesiones.every(x => x.expediente && x.tipoAsunto && x.ponente && x.fechaSesion === '2026-11-12' && x.coincidencia === null));
+            verificar('sí le preguntó a SISE', sise.llamadas.length > antesLibre);
+            const antesCache = sise.llamadas.length;
+            const otraVez = await llamar(LISTA_462, conCuotas);
+            igual('la misma lista se recuerda para todos: la segunda vez no le pide nada a SISE', [otraVez.datos.cache, sise.llamadas.length], [true, antesCache]);
+            igual('los otros dos colegiados de Cancún también son libres',
+                [(await llamar('/api/sesiones?desde=2026-11-09&hasta=2026-11-20&lista=944', conCuotas)).status,
+                 (await llamar('/api/sesiones?desde=2026-11-09&hasta=2026-11-20&lista=1319', conCuotas)).status], [200, 200]);
+            const LISTA_OTRO = '/api/sesiones?desde=2026-11-09&hasta=2026-11-20&lista=1535';
+            const otroSinPase = await llamar(LISTA_OTRO, conCuotas);
+            igual('la de un colegiado de otro circuito, sin pase: 402 y dice que es de Premium', [otroSinPase.status, otroSinPase.datos.premium, /fuera de Cancún son de Premium/.test(otroSinPase.datos.error)], [402, true, true]);
+            const dePrueba = await pedirCuota('sesiones', null, null, 7);
+            igual('(un equipo nuevo sí tiene su consulta de prueba de la vigilancia)', dePrueba.datos.permitido, true);
+            igual('pero una consulta de prueba NO abre listas de otros circuitos: solo Premium', (await llamar(LISTA_OTRO, conCuotas, { pase: dePrueba.datos.pase })).status, 402);
+            const conLicencia = await pedirCuota('sesiones', { codigo: 'BUENA', dispositivoId: 'D' });
+            const otroPremium = await llamar(LISTA_OTRO, conCuotas, { pase: conLicencia.datos.pase });
+            igual('con licencia Premium, la de otro circuito sí sale', [otroPremium.status, otroPremium.datos.modo, otroPremium.datos.organismoId], [200, 'lista', '1535']);
+            igual('"lista" con letras: 400', (await llamar('/api/sesiones?lista=462x', conCuotas)).status, 400);
+            igual('"lista" y "exp" juntos: 400', (await llamar('/api/sesiones?lista=462&exp=462:677/2023', conCuotas)).status, 400);
+            const sinCuotasOtro = await llamar(LISTA_OTRO + '&refresh=1', {});
+            igual('sin cuotas en Cloudflare la ruta sigue abierta, como la vigilancia (ahí decide la app)', sinCuotasOtro.status, 200);
+
             const preflight = await llamar(CONSULTA, conCuotas, { metodo: 'OPTIONS' });
             verificar('el navegador puede mandar la cabecera del pase (preflight)', preflight.status === 204 && /X-TSJ-Cuota/.test(preflight.permitidas), preflight.permitidas);
             igual('un POST sigue sin aceptarse', (await llamar(CONSULTA, conCuotas, { metodo: 'DELETE' })).status, 405);
@@ -614,7 +733,16 @@ const reportes = (sise) => sise.llamadas.filter(l => !l.esCalendario);
         } finally {
             globalThis.fetch = fetchReal;
         }
-        verificar('la ruta comprueba el pase antes de consultar', /path === '\/api\/sesiones'\) \{\s*const sinPremium = request\.method === 'GET' \? await revisarPaseSesiones\(env, request, Date\.now\(\)\) : null;/.test(WORKER));
+        verificar('la ruta comprueba el pase antes de consultar', /path === '\/api\/sesiones'\) \{\s*const sinPremium = request\.method === 'GET' \? await revisarPaseSesiones\(env, request, Date\.now\(\), url\) : null;/.test(WORKER));
+    }
+
+    console.log('\nLa regla de las listas libres');
+    {
+        const libres = vm.runInNewContext(/const SESIONES_LISTAS_LIBRES = (\[[^\]]*\]);/.exec(WORKER)[1]);
+        const real = JSON.parse(fs.readFileSync(path.join(__dirname, 'docs', 'data', 'pjf_catalogos_completos.json'), 'utf8'));
+        const deCancun = real.organos.filter(o => o.tipoOrganismoId === 4 && /Vigésimo Séptimo Circuito/.test(o.nombre)).map(o => String(o.id)).sort();
+        igual('las listas libres son exactamente los colegiados del 27º circuito (Cancún) del catálogo', [...libres].sort(), deCancun);
+        verificar('la regla vive en la sección de cuotas, no en la de sesiones', seccionCuotas.includes('const SESIONES_LISTAS_LIBRES') && !seccion.replace(/\/\/.*$/gm, '').includes('SESIONES_LISTAS_LIBRES'));
     }
 
     console.log('\nEn la app: qué expedientes se revisan');

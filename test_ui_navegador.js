@@ -3185,6 +3185,14 @@ async function probarSesionesPJF(navegador) {
         if (modo === 'caido' && exp.startsWith('1319:')) {
             return r.fulfill({ status: 502, contentType: 'application/json', headers: cabeceras, body: JSON.stringify({ error: 'SISE no respondió' }) });
         }
+        if (modo === 'callado') {
+            // SISE no contesta: el proxy se rinde y lo dice (sin leer ninguna lista).
+            return r.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', headers: cabeceras, body: JSON.stringify({
+                version: 3, modo: 'expedientes', desde: u.searchParams.get('desde'), hasta: u.searchParams.get('hasta'), filtro: 'sesion', cache: false, completo: false, sesiones: [],
+                errores: [{ etapa: 'calendario', organismoId: exp.split(':')[0], mes: u.searchParams.get('desde').slice(0, 7), mensaje: 'SISE no respondió en 15 segundos', nota: 'No se revisaron los días de ese mes', sinRespuesta: true }],
+                resumen: { organismos: 1, expedientes: 1, listasConsultadas: 0, listasFallidas: 0, llamadas: 1, sinRespuesta: 1 }
+            }) });
+        }
         const sesiones = [];
         if (modo !== 'vacio' && exp.includes('1319:16/2026~*')) {
             // Un expediente sin tipo de asunto: el proxy lo encuentra por número.
@@ -3403,6 +3411,18 @@ async function probarSesionesPJF(navegador) {
         verificar('sesiones PJF: y lo que sí se revisó se muestra igual', t.filas === 1 && t.texto.includes('Amparo Directo 677/2023'));
         verificar('sesiones PJF: sin afirmar que no hay asuntos listados', !/Sin asuntos listados/.test(t.texto));
         igual('sesiones PJF: ni dar por "sin sesión" los asuntos del tribunal que no se pudo revisar', await sin(), null);
+
+        // SISE no contesta: con el primer tribunal ya se sabe; el segundo no
+        // se pregunta (sería otra espera) y queda para «Reintentar».
+        modo = 'callado';
+        antes = pedidas.length;
+        await page.click('#sesiones-pjf-actualizar');
+        await pausa(1500);
+        t = await tarjeta();
+        igual('sesiones PJF: si SISE no contesta, no se sigue preguntando por los demás tribunales', pedidas.length - antes, 1);
+        verificar('sesiones PJF: y lo dice, con «Reintentar» y sin afirmar que no hay asuntos',
+            /No se pudieron revisar todas las listas/.test(t.texto) && /no respondió a tiempo/.test(t.texto) && /no se consultó porque el sistema del PJF no está respondiendo/.test(t.texto) &&
+            t.texto.includes(TCC3) && !/Sin asuntos listados/.test(t.texto) && await page.locator('#sesiones-pjf-cuerpo [data-sesiones-reintentar]').count() === 1, t.texto);
 
         modo = 'listado';
         antes = pedidas.length;
@@ -3993,6 +4013,356 @@ async function probarAsistenteVarias(navegador) {
         verificar('asistente: si un expediente no se identifica, no hace nada y lo dice', /no hice nada/.test(await page.textContent('#voz-chat')) && /No existe 999/.test(await page.textContent('#voz-chat')));
         igual('asistente: ni pide confirmar ni crea nada', [await page.isVisible('#voz-confirmacion'), await page.evaluate(async () => (await obtenerEventos()).length)], [false, 0]);
         igual('asistente: sin errores de JavaScript', errores, []);
+    } finally {
+        await contexto.close();
+    }
+}
+
+/**
+ * Peticiones encadenadas: «ábreme los estrados del 456/2025 del primero civil»
+ * y luego «regístralo». Antes, al terminar cada acción el asistente olvidaba
+ * de qué se hablaba y volvía a preguntar el número y el juzgado. El modelo
+ * simulado solo puede completar la orden con lo que la app le pase en el
+ * CONTEXTO RECIENTE del prompt: si no llega, pregunta, como hacía antes.
+ */
+async function probarAsistenteEncadenado(navegador) {
+    console.log('\nAsistente: peticiones encadenadas');
+    const contexto = await navegador.newContext({ viewport: { width: 1280, height: 850 } });
+    await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); localStorage.setItem('voz_tts_activado', '0'); } catch (e) {} });
+    const page = await contexto.newPage();
+    const errores = [];
+    page.on('pageerror', e => errores.push(e.message));
+    try {
+        await page.goto(`http://localhost:${PUERTO}/index.html`, { waitUntil: 'load' });
+        await page.waitForFunction(() => typeof crearExpedienteCore === 'function' && typeof db !== 'undefined' && !!db, { timeout: 15000 });
+        await page.waitForTimeout(800);
+        await page.evaluate(async () => {
+            await guardarConfig('ia_api_key', 'CLAVE-DE-PRUEBA');
+            window.__abiertas = [];
+            window.open = (url) => { window.__abiertas.push(url); return { focus() {} }; };
+            window.__sistemas = [];
+            // Lo que el modelo ve de lo anterior: el CONTEXTO RECIENTE del prompt.
+            const contextoDe = (sistema) => {
+                const m = /CONTEXTO RECIENTE \([^\n]*\):\n(\[.*\])\n/.exec(sistema);
+                return m ? JSON.parse(m[1]) : [];
+            };
+            const orden = (accion, parametros) => JSON.stringify({ accion, parametros, faltan_datos: false, pregunta: null, resumen: 'x' });
+            const pregunta = (texto) => JSON.stringify({ accion: 'responder', parametros: {}, faltan_datos: true, pregunta: texto, resumen: null });
+            window.llamarIA = async (_, op) => {
+                window.__sistemas.push(op.sistema);
+                const dicho = [...op.historial].reverse().find(t => t.role === 'user').content;
+                const ctx = contextoDe(op.sistema);
+                const ultimo = ctx[0] && ctx[0].asuntos ? ctx[0].asuntos[0] : null;
+                if (/^ábreme los estrados del 456\/2025/.test(dicho)) {
+                    return orden('buscar_tsj', { valor: '456/2025', tipoBusqueda: 'numero', juzgado: 'JUZGADO PRIMERO CIVIL CANCUN' });
+                }
+                if (/^abre el expediente 789\/2025/.test(dicho)) {
+                    return orden('abrir_expediente', { expedienteId: null, expedienteRef: '789/2025' });
+                }
+                if (/^ábreme el amparo directo 486\/2026/.test(dicho)) {
+                    return orden('buscar_pjf', { numero: '486/2026', organismo: 'primer tribunal colegiado del 27 circuito', tipoAsunto: 'amparo directo' });
+                }
+                if (/^regístralo/.test(dicho)) {
+                    const numero = ultimo && (ultimo.numero || ultimo.referencia);
+                    const juzgadoDicho = /segundo civil/.test(dicho) ? 'JUZGADO SEGUNDO CIVIL CANCUN' : null;
+                    const juzgado = juzgadoDicho || (ultimo && ultimo.juzgado);
+                    if (!numero || !juzgado || (ultimo && ultimo.enCatalogo)) return pregunta('¿Qué número y en qué juzgado lo registro?');
+                    return orden('crear_expediente', { tipoRegistro: 'numero', valor: numero, institucion: ultimo.institucion || 'TSJ',
+                        juzgado, tipoAsunto: ultimo.tipoAsunto || null, comentario: '' });
+                }
+                if (/^agéndale/.test(dicho)) {
+                    if (!ultimo || !ultimo.expedienteId) return pregunta('¿De qué expediente?');
+                    return orden('crear_evento', { titulo: 'Audiencia', tipo: 'audiencia', fecha: '2026-12-10', hora: '10:00', todoElDia: false, expedienteId: ultimo.expedienteId, descripcion: '' });
+                }
+                return orden('responder', {});
+            };
+        });
+        await page.click('#voz-fab');
+        await page.waitForSelector('#voz-input', { state: 'visible' });
+
+        const decir = async (texto) => {
+            const antes = await page.evaluate(() => document.querySelectorAll('#voz-chat .voz-msg-asistente').length);
+            await page.fill('#voz-input', texto);
+            await page.click('#voz-enviar');
+            await page.waitForFunction((n) => document.querySelectorAll('#voz-chat .voz-msg-asistente').length > n ||
+                (document.getElementById('voz-confirmacion') || {}).style?.display === 'block', antes, { timeout: 8000 });
+            await page.waitForTimeout(250);
+        };
+        const ultimoMensaje = () => page.evaluate(() => [...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop().textContent);
+        // Si no llega a pedir confirmación (volvió a preguntar), se anota el
+        // fallo y se sigue: no se corta el resto de las pruebas.
+        const confirmar = async (que) => {
+            try {
+                await page.waitForSelector('#voz-confirmacion', { state: 'visible', timeout: 6000 });
+            } catch (e) {
+                verificar(`encadenado: ${que} llega a la confirmación`, false, 'en su lugar dijo: ' + await ultimoMensaje());
+                return '';
+            }
+            const texto = await page.textContent('#voz-confirmacion-texto');
+            await page.click('#voz-btn-confirmar');
+            await page.waitForTimeout(900);
+            return texto;
+        };
+        const expedientes = () => page.evaluate(async () => (await obtenerExpedientes()).map(e => ({ id: e.id, numero: e.numero, juzgado: e.juzgado, institucion: e.institucion, pjfOrgId: e.pjfOrgId || null, pjfTipoAsunto: e.pjfTipoAsunto || null })));
+
+        // 1) Estrados de un asunto que no tiene → «regístralo» → «agéndale».
+        await decir('ábreme los estrados del 456/2025 del primero civil de Cancún');
+        verificar('encadenado: abre los estrados del 456/2025', (await page.evaluate(() => window.__abiertas.slice())).some(u => u.includes(encodeURIComponent('456/2025'))));
+        await decir('regístralo');
+        const conf1 = await confirmar('«regístralo»');
+        verificar('encadenado: «regístralo» no vuelve a preguntar: propone el alta con el número y el juzgado', /Crear un expediente/.test(conf1), conf1);
+        let exps = await expedientes();
+        const alta = exps.find(e => e.numero === '456/2025');
+        igual('encadenado: queda registrado en el juzgado que se consultó', alta && [alta.institucion, alta.juzgado], ['TSJ', 'JUZGADO PRIMERO CIVIL CANCUN']);
+        const sistemaAlta = await page.evaluate(() => window.__sistemas[window.__sistemas.length - 1]);
+        verificar('encadenado: el modelo vio el asunto en el CONTEXTO RECIENTE, sin estar en el catálogo',
+            /CONTEXTO RECIENTE/.test(sistemaAlta) && /"numero":"456\/2025","institucion":"TSJ","juzgado":"JUZGADO PRIMERO CIVIL CANCUN","enCatalogo":false/.test(sistemaAlta), sistemaAlta.slice(sistemaAlta.indexOf('CONTEXTO RECIENTE'), sistemaAlta.indexOf('CONTEXTO RECIENTE') + 400));
+
+        await decir('agéndale la audiencia el jueves a las 10');
+        await confirmar('«agéndale»');
+        const evento = await page.evaluate(async () => (await obtenerEventos()).map(e => ({ exp: e.expedienteId, titulo: e.titulo }))[0]);
+        igual('encadenado: «agéndale» va al expediente recién registrado (el contexto ya trae su id)', evento || null, alta ? { exp: alta.id, titulo: 'Audiencia' } : 'sin alta');
+
+        // 2) Un expediente que no tiene: lo dice, y «regístralo en el segundo civil» usa ese número.
+        await decir('abre el expediente 789/2025');
+        const aviso = await ultimoMensaje();
+        verificar('no lo tiene: lo dice y ofrece darlo de alta', /No tienes el expediente 789\/2025 en tu catálogo/.test(aviso) && /darlo de alta/.test(aviso), aviso);
+        await decir('regístralo en el segundo civil de Cancún');
+        await confirmar('«regístralo en el segundo civil»');
+        exps = await expedientes();
+        const alta2 = exps.find(e => e.numero === '789/2025');
+        igual('no lo tiene: se registra con el número de antes y el juzgado que dijo ahora', alta2 && alta2.juzgado, 'JUZGADO SEGUNDO CIVIL CANCUN');
+
+        // 3) Del PJF: el órgano y el tipo de asunto pasan tal cual al alta.
+        await decir('ábreme el amparo directo 486/2026 del primer colegiado del 27 circuito');
+        await decir('regístralo');
+        const conf3 = await confirmar('«regístralo» (PJF)');
+        exps = await expedientes();
+        const alta3 = exps.find(e => e.numero === '486/2026');
+        verificar('PJF: «regístralo» lo da de alta en el órgano y con el tipo de asunto de la consulta',
+            !!alta3 && alta3.institucion === 'PJF' && String(alta3.pjfOrgId) === '462' && !!alta3.pjfTipoAsunto, JSON.stringify(alta3) + ' · ' + conf3);
+        verificar('PJF: y lo dice', /como Amparo Directo/i.test(await ultimoMensaje()), await ultimoMensaje());
+
+        // 4) Lo que ya está registrado no se vuelve a crear.
+        await decir('regístralo');
+        const repetido = await ultimoMensaje();
+        verificar('lo ya registrado no se duplica: el modelo lo ve en el catálogo y pregunta', /Qué número y en qué juzgado/.test(repetido) &&
+            (await expedientes()).filter(e => e.numero === '486/2026').length === 1, repetido);
+
+        igual('encadenado: sin errores de JavaScript', errores, []);
+    } finally {
+        await contexto.close();
+    }
+}
+
+/**
+ * Listas de sesión de los Tribunales Colegiados (pestaña del apartado PJF):
+ * las de los tres colegiados de Cancún son libres; las de otros circuitos, de
+ * Premium. El proxy se simula con la lista real de SISE de test_fixtures/.
+ */
+async function probarListasDeSesion(navegador) {
+    console.log('\nListas de sesión de los Tribunales Colegiados');
+    const vm = require('vm');
+    const W = fs.readFileSync(path.join(RAIZ, 'proxy', 'impi-proxy-worker.js'), 'utf8');
+    const seccion = W.slice(W.indexOf('// ==================== SESIONES SISE (INICIO)'), W.indexOf('// ==================== SESIONES SISE (FIN)'));
+    const C = { URL, setTimeout, clearTimeout, AbortController, sha256Hex: async (t) => t };
+    vm.createContext(C);
+    vm.runInContext(seccion + ';this.leer = sesParsearReporte;', C);
+    const hoyISO = new Date().toISOString().slice(0, 10);
+    const filas = C.leer(fs.readFileSync(path.join(RAIZ, '..', 'test_fixtures', 'sise_reporte_462_sesion_2026-11-12.html'), 'utf8'))
+        .map(r => Object.assign({}, r, { organismoId: '462', fechaSesion: hoyISO, tipoSesion: 'Ordinaria', coincidencia: null }));
+    const respuesta = (org, sesiones) => JSON.stringify({ version: 3, modo: 'lista', organismoId: org, desde: hoyISO, hasta: hoyISO, filtro: 'sesion',
+        generado: new Date().toISOString(), cache: false, completo: true, sesiones, errores: [], resumen: {} });
+
+    const contexto = await navegador.newContext({ viewport: { width: 1280, height: 900 } });
+    await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); localStorage.setItem('voz_tts_activado', '0'); } catch (e) {} });
+    const pedidas = [];
+    let forzar402 = false;
+    let siseCallado = false;
+    await contexto.route(/\/api\/sesiones\?/, (ruta) => {
+        const u = new URL(ruta.request().url());
+        const pase = ruta.request().headers()['x-tsj-cuota'] || '';
+        const org = u.searchParams.get('lista');
+        pedidas.push({ org, pase, exp: u.searchParams.get('exp'), refresh: u.searchParams.get('refresh') });
+        if (org === '944' && siseCallado) {
+            // Lo que responde el proxy cuando SISE no contesta y se rinde.
+            return ruta.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Object.assign(JSON.parse(respuesta('944', [])), {
+                completo: false,
+                errores: [{ etapa: 'calendario', organismoId: '944', mes: hoyISO.slice(0, 7), mensaje: 'SISE no respondió en 15 segundos', nota: 'No se revisaron los días de ese mes', sinRespuesta: true }],
+                resumen: { organismos: 1, expedientes: 0, listasConsultadas: 0, listasFallidas: 0, llamadas: 1, sinRespuesta: 1 }
+            })) });
+        }
+        if (org === '462') return ruta.fulfill({ status: 200, contentType: 'application/json', body: respuesta('462', filas) });
+        if (org === '1319') return ruta.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'SISE no responde' }) });
+        if (org === '1535') {
+            if (forzar402 || pase !== 'PASE-PREMIUM') return ruta.fulfill({ status: 402, contentType: 'application/json', body: JSON.stringify({ error: 'Premium', premium: true }) });
+            return ruta.fulfill({ status: 200, contentType: 'application/json', body: respuesta('1535', filas.slice(0, 2).map(x => Object.assign({}, x, { organismoId: '1535' }))) });
+        }
+        return ruta.fulfill({ status: 200, contentType: 'application/json', body: respuesta(org, []) });
+    });
+    const page = await contexto.newPage();
+    const errores = [];
+    page.on('pageerror', e => errores.push(e.message));
+    // Como lo hace una persona: abrir la cortina, buscar y tocar el tribunal.
+    const elegir = async (busqueda, id) => {
+        await page.click('#lses-tribunal-boton');
+        await page.fill('#lses-tribunal-buscar', busqueda);
+        await page.click('#lses-op-' + id);
+    };
+    const grupos = () => page.evaluate(() => [...document.querySelectorAll('.lses-grupo')].map(g => g.firstElementChild.textContent));
+    try {
+        await page.goto(`http://localhost:${PUERTO}/index.html`, { waitUntil: 'load' });
+        await page.waitForFunction(() => typeof crearExpedienteCore === 'function' && typeof db !== 'undefined' && !!db && typeof LISTAS_SESION !== 'undefined', { timeout: 15000 });
+        await page.waitForTimeout(600);
+        await page.evaluate(async () => {
+            await crearExpedienteCore({ institucion: 'PJF', numero: '677/2023', juzgado: 'Primer Tribunal Colegiado del Vigésimo Séptimo Circuito', pjfOrgId: '462', pjfTipoAsunto: '10' });
+            navegarA('pjf');
+            cambiarTabPJF('sesiones');
+        });
+        await page.waitForSelector('.lses-fila', { timeout: 15000 });
+        await page.waitForTimeout(300);
+        const r = await page.evaluate(() => ({
+            elegido: document.getElementById('lses-tribunal').value,
+            grupo: document.getElementById('lses-tribunal').selectedOptions[0].parentElement.label,
+            filas: document.querySelectorAll('.lses-fila').length,
+            tuyos: [...document.querySelectorAll('.lses-fila.propio strong')].map(x => x.textContent),
+            resumen: document.querySelector('.lses-resumen').textContent
+        }));
+        igual('listas: al abrir la pestaña consulta sola el Primer Colegiado de Cancún (gratis)', [r.elegido, r.grupo], ['462', 'Cancún · gratis']);
+        igual('listas: trae la lista completa (41 asuntos)', [r.filas, /41 asuntos listados/.test(r.resumen)], [41, true]);
+        igual('listas: sin pase, y sin mandar nada del usuario', pedidas.map(p => [p.org, p.pase, p.exp]), [['462', '', null]]);
+        igual('listas: el asunto que ya llevas sale marcado', r.tuyos, ['Amparo Directo 677/2023']);
+
+        await page.fill('#lses-buscar', '552/2023');
+        await page.waitForTimeout(150);
+        igual('listas: el buscador encuentra por número', await page.locator('.lses-fila').count(), 1);
+        await page.click('.lses-fila [data-lses-guardar]');
+        await page.waitForTimeout(800);
+        const alta = await page.evaluate(async () => (await obtenerExpedientes()).filter(e => e.numero === '552/2023').map(e => [e.institucion, String(e.pjfOrgId), String(e.pjfTipoAsunto), !!e.neun]));
+        igual('listas: «+ Guardar» lo da de alta con su órgano, su tipo de asunto (Amparo Directo = 10) y su NEUN', alta, [['PJF', '462', '10', true]]);
+        verificar('listas: y la fila pasa a ser tuya, con «Abrir»', await page.locator('.lses-fila.propio [data-lses-abrir]').count() === 1);
+        await page.fill('#lses-buscar', '');
+        await page.waitForTimeout(150);
+
+        // ---- El tribunal se elige en una cortina con buscador ----
+        verificar('listas: el botón dice qué tribunal está elegido', (await page.textContent('#lses-tribunal-texto')) === 'Primer Tribunal Colegiado del Vigésimo Séptimo Circuito');
+        await page.click('#lses-tribunal-boton');
+        await page.waitForTimeout(150);
+        const cortina = await page.evaluate(() => ({
+            abierta: !document.getElementById('lses-cortina').hidden,
+            expandido: document.getElementById('lses-tribunal-boton').getAttribute('aria-expanded'),
+            foco: document.activeElement.id,
+            cuenta: document.getElementById('lses-cortina-cuenta').textContent,
+            elegido: (document.querySelector('.lses-op[aria-selected="true"]') || {}).id
+        }));
+        const enOrden = await grupos();
+        igual('listas: al desplegarlo, la cortina abre con el buscador listo para escribir', [cortina.abierta, cortina.expandido, cortina.foco], [true, 'true', 'lses-tribunal-buscar']);
+        verificar('listas: con todos los colegiados del país', /^\d{3} tribunales colegiados$/.test(cortina.cuenta), cortina.cuenta);
+        igual('listas: Cancún primero; luego los circuitos por número, con su estado', enOrden.slice(0, 4),
+            ['Cancún · Circuito 27', 'Circuito 1 · Ciudad de México', 'Circuito 2 · Estado de México', 'Circuito 3 · Jalisco']);
+        verificar('listas: el 11 va después del 10 (antes mandaba el id del catálogo)',
+            enOrden.indexOf('Circuito 11 · Michoacán') === enOrden.indexOf('Circuito 10 · Tabasco y Veracruz') + 1, enOrden.join(' | '));
+        igual('listas: y marca el tribunal elegido', cortina.elegido, 'lses-op-462');
+
+        await page.fill('#lses-tribunal-buscar', '14');
+        await page.waitForTimeout(100);
+        igual('listas: buscar «14» deja solo el circuito 14', [await grupos(), await page.locator('.lses-op').count()], [['Circuito 14 · Yucatán'], 3]);
+        await page.fill('#lses-tribunal-buscar', 'merida penal');
+        await page.waitForTimeout(100);
+        igual('listas: por ciudad y por nombre a la vez', await page.evaluate(() => [...document.querySelectorAll('.lses-op')].map(o => o.textContent)),
+            ['Tribunal Colegiado en Materias Penal y Administrativa del Decimocuarto Circuito']);
+        await page.fill('#lses-tribunal-buscar', 'xyz');
+        await page.waitForTimeout(100);
+        verificar('listas: si nada coincide, lo dice y sugiere cómo buscar',
+            /Ninguno coincide con «xyz»\. Prueba con el número del circuito/.test(await page.textContent('#lses-cortina-cuenta')) && (await page.locator('.lses-op').count()) === 0);
+
+        // Con el teclado: flechas y Enter eligen; Escape cierra.
+        const antesDeElegir = pedidas.length;
+        await page.fill('#lses-tribunal-buscar', '14');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(500);
+        const teclado = await page.evaluate(() => ({
+            valor: document.getElementById('lses-tribunal').value,
+            boton: document.getElementById('lses-tribunal-texto').textContent,
+            abierta: !document.getElementById('lses-cortina').hidden,
+            foco: document.activeElement.id,
+            premium: document.querySelectorAll('[data-lses-premium]').length
+        }));
+        igual('listas: flecha abajo y Enter eligen; la cortina se cierra y el foco vuelve al botón',
+            [teclado.valor, teclado.boton, teclado.abierta, teclado.foco], ['952', 'Tribunal Colegiado en Materias de Trabajo y Administrativa del Decimocuarto Circuito', false, 'lses-tribunal-boton']);
+        verificar('listas: y como es de otro circuito, sin Premium ofrece Premium sin consultar', teclado.premium === 1 && pedidas.length === antesDeElegir);
+        await page.keyboard.press('ArrowDown');
+        await page.waitForTimeout(100);
+        verificar('listas: con el foco en el botón, flecha abajo la despliega', await page.evaluate(() => !document.getElementById('lses-cortina').hidden && document.activeElement.id === 'lses-tribunal-buscar'));
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(100);
+        igual('listas: Escape la cierra y regresa al botón', await page.evaluate(() => [document.getElementById('lses-cortina').hidden, document.activeElement.id]), [true, 'lses-tribunal-boton']);
+        await page.keyboard.press('y');
+        await page.waitForTimeout(100);
+        igual('listas: escribir sobre el botón empieza la búsqueda', await page.evaluate(() => [!document.getElementById('lses-cortina').hidden, document.getElementById('lses-tribunal-buscar').value]), [true, 'y']);
+        await page.click('#lses-nota');
+        await page.waitForTimeout(100);
+        verificar('listas: un clic fuera la cierra sin cambiar nada', await page.evaluate(() => document.getElementById('lses-cortina').hidden && document.getElementById('lses-tribunal').value === '952'));
+
+        // En el celular: la cortina se abre justo debajo del campo y no desborda.
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.click('#lses-tribunal-boton');
+        await page.waitForTimeout(200);
+        const celular = await page.evaluate(() => {
+            const b = document.getElementById('lses-tribunal-boton').getBoundingClientRect();
+            const c = document.getElementById('lses-cortina').getBoundingClientRect();
+            const p = document.getElementById('lses-periodo').getBoundingClientRect();
+            return { debajo: c.top >= b.bottom && c.top - b.bottom < 24 && p.top > c.bottom, ancho: document.documentElement.scrollWidth <= innerWidth, dentro: c.left >= 0 && c.right <= innerWidth };
+        });
+        igual('listas: en el celular se abre justo debajo del campo, sin desbordar la pantalla', celular, { debajo: true, ancho: true, dentro: true });
+        await page.keyboard.press('Escape');
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.waitForTimeout(150);
+
+        // Otro circuito sin Premium: no se pregunta nada al proxy.
+        const antes = pedidas.length;
+        await elegir('tuxtla', '1535');
+        await page.waitForTimeout(500);
+        verificar('listas: un colegiado de otro circuito, sin Premium, ofrece Premium y no consulta', (await page.locator('[data-lses-premium]').count()) === 1 && pedidas.length === antes);
+
+        // Con Premium: la consulta lleva el pase de la licencia.
+        await page.evaluate(() => {
+            estadoPremium.activo = true;
+            CUOTAS_IMPI.autorizar = async () => true;
+            CUOTAS_IMPI.pase = () => 'PASE-PREMIUM';
+            CUOTAS_IMPI.vencePase = () => Date.now() + 600000;
+        });
+        await page.click('#lses-consultar');
+        await page.waitForSelector('.lses-fila', { timeout: 8000 });
+        igual('listas: con Premium sí consulta otro circuito, con el pase de su licencia', [pedidas[pedidas.length - 1].org, pedidas[pedidas.length - 1].pase, await page.locator('.lses-fila').count()], ['1535', 'PASE-PREMIUM', 2]);
+
+        forzar402 = true;
+        await page.click('#lses-consultar');
+        await page.waitForTimeout(800);
+        verificar('listas: si el proxy dice que no hay Premium (402), lo dice', (await page.locator('[data-lses-premium]').count()) === 1);
+        await page.evaluate(() => { estadoPremium.activo = false; });
+
+        // SISE no contestó y el proxy se rindió: ni «Sin asuntos listados» ni
+        // una lista vacía, sino el aviso y «Intentar de nuevo».
+        siseCallado = true;
+        await elegir('segundo 27', '944');
+        await page.waitForTimeout(800);
+        const callado = await page.textContent('#lses-resultado');
+        verificar('listas: si SISE no contestó, lo dice en vez de «Sin asuntos listados»',
+            /no respondió a tiempo/.test(callado) && !/Sin asuntos listados/.test(callado) && (await page.locator('.lses-fila').count()) === 0, callado);
+        siseCallado = false;
+        const antesDeReintentar = pedidas.length;
+        await page.click('[data-lses-reintentar]');
+        await page.waitForSelector('.lses-resumen', { timeout: 8000 });
+        igual('listas: «Intentar de nuevo» vuelve a preguntar, sin lo recordado, y ya muestra la lista',
+            [pedidas.length - antesDeReintentar, pedidas[pedidas.length - 1].org, pedidas[pedidas.length - 1].refresh, /Sin asuntos listados/.test(await page.textContent('.lses-resumen'))],
+            [1, '944', '1', true]);
+
+        await elegir('cancun', '1319');
+        await page.waitForTimeout(800);
+        verificar('listas: si el PJF falla, lo dice y deja reintentar', (await page.locator('[data-lses-reintentar]').count()) === 1, await page.textContent('#lses-resultado'));
+        igual('listas: sin errores de JavaScript', errores, []);
     } finally {
         await contexto.close();
     }
@@ -7106,7 +7476,10 @@ async function main() {
                 await pausa(200);
                 const pestanas = (sel) => [...document.querySelectorAll(sel)].map(t => t.querySelector('use')?.getAttribute('href'));
                 r.pestanasTSJ = [...document.querySelectorAll('#page-busqueda .pjf-tab')].map(t => t.textContent.trim());
-                r.mismosIconos = JSON.stringify(pestanas('#page-busqueda .pjf-tab')) === JSON.stringify(pestanas('#page-pjf .pjf-tab'));
+                // Las pestañas que tienen los dos, iguales y en el mismo orden. "Listas
+                // de sesión" es solo del PJF: solo los colegiados federales sesionan así.
+                r.mismosIconos = JSON.stringify(pestanas('#page-busqueda .pjf-tab')) === JSON.stringify(pestanas('#page-pjf .pjf-tab:not([data-pjf-tab="sesiones"])'));
+                r.pestanaSoloPJF = !!document.querySelector('#page-pjf .pjf-tab[data-pjf-tab="sesiones"]') && !document.querySelector('#page-busqueda .pjf-tab[data-pjf-tab="sesiones"], #page-busqueda .pjf-tab[onclick*="sesiones"]');
 
                 // Búsqueda: una consulta como la del PJF.
                 cambiarTabTSJ('busqueda');
@@ -7202,6 +7575,7 @@ async function main() {
         igual('tribunales TSJ: tres pestañas como el PJF', tsj.pestanasTSJ,
             ['Búsqueda', 'Expedientes TSJ', 'Análisis IA']);
         igual('tribunales TSJ: con los mismos iconos y orden que las del PJF', tsj.mismosIconos, true);
+        igual('tribunales: «Listas de sesión» es solo del PJF', tsj.pestanaSoloPJF, true);
         igual('tribunales TSJ: la consulta trae el catálogo de juzgados', tsj.juzgadosCargados, true);
         igual('tribunales TSJ: y se filtra escribiendo', tsj.filtraJuzgados, true);
         igual('tribunales TSJ: los botones de la consulta son los del PJF', tsj.botonesPie,
@@ -7479,6 +7853,8 @@ async function main() {
         await probarApartadoOtros(navegador);
         await probarAsistenteVarias(navegador);
         await probarAsistenteVariosEstrados(navegador);
+        await probarAsistenteEncadenado(navegador);
+        await probarListasDeSesion(navegador);
         await probarAsistenteOrdenesDelModelo(navegador);
         await probarAsistenteEtiquetas(navegador);
         await probarAsuntosConMismoNumero(navegador);

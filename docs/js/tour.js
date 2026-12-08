@@ -467,6 +467,12 @@
                     texto: 'La app revisa por ti las listas de sesión de los Tribunales Colegiados de Circuito (PJF) y te dice si tu amparo directo, amparo en revisión o queja está listado: fecha, tipo de sesión, ponente y secretario.'
                 },
                 {
+                    antes: ir('pjf'),
+                    objetivo: '#page-pjf .pjf-tab[data-pjf-tab="sesiones"]',
+                    titulo: 'La lista completa, gratis en Cancún',
+                    texto: 'En "Listas de sesión" ves todo lo que un colegiado tiene listado, día por día, y guardas cualquier asunto con un toque. Las de los tres colegiados de Cancún son gratis y sin límite; las de otros circuitos, con Premium.'
+                },
+                {
                     antes: ir('expedientes'),
                     objetivo: '#page-expedientes .page-header .btn-primary',
                     titulo: '1. Registra el asunto como federal',

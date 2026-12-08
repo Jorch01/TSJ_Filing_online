@@ -32,7 +32,7 @@ const APP = '/docs/';
 const WHATSAPP_RECOMENDAR = 'https://wa.me/?text=' + encodeURIComponent(
     'Te recomiendo TSJ Filing Online: estrados del TSJ de Quintana Roo, del PJF y del TCA, agenda de audiencias, IA que lee los acuerdos, calculadora de finiquito y estudio de viabilidad de marca en el IMPI. Gratis y sin registro. ' +
     'https://tsjia.empirica.mx/?utm_source=recomendacion&utm_medium=whatsapp&utm_campaign=colega');
-const ACTUALIZADO = '2026-11-22';
+const ACTUALIZADO = '2026-12-02';
 
 // ==================== DATOS DE LOS CATÁLOGOS ====================
 
@@ -330,7 +330,7 @@ function paginaInicio(cat, pjf, lim, planes) {
         ['🏢', 'Estrados del TSJ en un clic', `Los ${totalJuzgados} juzgados y salas del TSJ de Quintana Roo. Busca por número o por nombre y revisa varios expedientes a la vez.`, '/estrados-tsj-quintana-roo/'],
         ['🤖', 'La IA lee los acuerdos por ti', 'Pega o fotografía un acuerdo: detecta expediente, juzgado, audiencias y plazos, y los guarda en tu agenda.'],
         ['🏛️', 'Expedientes federales (PJF)', `Consulta en el portal del PJF, con los ${totalPJF} órganos federales de Quintana Roo a la mano.`, '/expedientes-pjf-quintana-roo/'],
-        ['📋', 'Sesiones de Tribunales Colegiados', 'La app revisa las listas de sesión del PJF y te dice si tu amparo directo, revisión o queja está listado: fecha, ponente y secretario.', RUTA_SESIONES],
+        ['📋', 'Sesiones de Tribunales Colegiados', 'Consulta gratis la lista de sesión completa de los colegiados de Cancún, y la app te dice si tu amparo directo, revisión o queja está listado: fecha, ponente y secretario.', RUTA_SESIONES],
         ['👷', 'Estrados del TCA y las Juntas', 'Revisa los estrados del Tribunal de Conciliación y Arbitraje y de las Juntas de Quintana Roo por periodos de 15 días, solo con lo de tus expedientes.', '/estrados-laborales-quintana-roo/'],
         ['📅', 'Agenda de audiencias y pendientes', 'Calendario con los días inhábiles del TSJ, pendientes con fecha límite y vista rápida de tu día.'],
         ['🧮', 'Calculadora de finiquito y liquidación', 'Finiquito, liquidación, 20 días, prima de antigüedad, salarios vencidos e ISR, con su artículo de la LFT.', '/calculadora-finiquito-liquidacion/'],
@@ -663,6 +663,8 @@ ${faqHTML(PREGUNTAS_PJF)}
 const PREGUNTAS_SESIONES = (lim, planes) => [
     ['¿Qué es la lista de sesión de un Tribunal Colegiado?',
         'Es la relación de asuntos que el tribunal verá en una sesión, ordinaria o extraordinaria. El Poder Judicial de la Federación la publica en su portal con el número de expediente, la autoridad, el magistrado ponente y el secretario proyectista de cada asunto.'],
+    ['¿Puedo ver la lista de sesión completa de un tribunal colegiado?',
+        'Sí. En la app, en Tribunales → PJF → «Listas de sesión», eliges el tribunal y el periodo y ves todo lo que tiene listado, día por día: tipo de asunto y número, ponente, secretario, autoridad y, después de la sesión, el resultado. Buscas dentro por número, ponente o autoridad y guardas cualquier asunto con un toque. Las de los tres colegiados de Cancún son gratis y sin límite; las de otros circuitos, con Premium.'],
     ['¿Cómo sé si mi amparo directo ya está listado para sesión?',
         'Registra el asunto en TSJ Filing Online con su tribunal colegiado, su tipo de asunto y su número. La app revisa las listas de sesión publicadas de ese tribunal y te dice si está listado, en qué fecha, en qué tipo de sesión y con qué ponente y secretario.'],
     ['¿Qué asuntos revisa?',
@@ -674,7 +676,7 @@ const PREGUNTAS_SESIONES = (lim, planes) => [
     ['¿También me dice qué asuntos no están listados?',
         'Sí. Además de los que aparecen en una lista, la app enumera los asuntos que revisó y no encontró, para que sepas exactamente qué se buscó.'],
     ['¿Tiene costo?',
-        `El plan gratuito incluye ${lim.sesiones.limite} consultas de prueba. Con Premium la revisión es automática cada vez que abres la app, sin límite: ${textoPlanes(planes)}.`],
+        `Consultar la lista completa de los tres colegiados de Cancún es gratis y sin límite. La revisión automática de tus asuntos es de Premium, con ${lim.sesiones.limite} consultas de prueba en el plan gratuito, igual que consultar las listas de colegiados de otros circuitos: ${textoPlanes(planes)}.`],
     ['¿De dónde salen los datos?',
         'De las listas de sesión que publica el propio Poder Judicial de la Federación en su portal de servicios en línea. TSJ Filing Online es una herramienta independiente: conviene confirmar la fecha en la lista oficial antes de la sesión.']
 ];
@@ -686,7 +688,7 @@ function paginaSesiones(pjf, lim, planes) {
     return cabeza({
         ruta: RUTA_SESIONES,
         tituloPagina: 'Lista de sesión de Tribunales Colegiados en Quintana Roo | PJF',
-        descripcion: 'Revisa si tu amparo directo, amparo en revisión o queja está listado para sesión en los Tribunales Colegiados del 27º Circuito: fecha, ponente y secretario.',
+        descripcion: 'Consulta gratis las listas de sesión de los Tribunales Colegiados de Cancún y revisa si tu amparo directo, revisión o queja está listado: fecha y ponente.',
         jsonld: [
             {
                 '@context': 'https://schema.org',
@@ -697,7 +699,7 @@ function paginaSesiones(pjf, lim, planes) {
                 operatingSystem: 'Web',
                 inLanguage: 'es-MX',
                 offers: [
-                    { '@type': 'Offer', name: 'Plan gratuito', price: '0', priceCurrency: 'MXN', description: `${lim.sesiones.limite} consultas de prueba` },
+                    { '@type': 'Offer', name: 'Plan gratuito', price: '0', priceCurrency: 'MXN', description: `Listas de sesión completas de los tres colegiados de Cancún, sin límite, y ${lim.sesiones.limite} consultas de prueba de la revisión automática` },
                     ...planes.map(p => ({ '@type': 'Offer', name: `Premium ${p.nombre}`, price: String(p.precio), priceCurrency: 'MXN', description: 'Revisión automática de las listas de sesión, sin límite' }))
                 ],
                 areaServed: quintanaRoo,
@@ -712,9 +714,25 @@ function paginaSesiones(pjf, lim, planes) {
             <div class="sitio-ancho">
                 <nav class="sitio-migas" aria-label="Ruta"><a href="/">Inicio</a> › Listas de sesión de Tribunales Colegiados</nav>
                 <h1>Listas de sesión de los Tribunales Colegiados en Quintana Roo</h1>
-                <p class="sitio-lead">¿Tu amparo directo, tu revisión o tu queja ya están listados para sesión? Registra tus asuntos y la app revisa por ti las listas que publica el Poder Judicial de la Federación: fecha, tipo de sesión, magistrado ponente y secretario.</p>
+                <p class="sitio-lead">¿Tu amparo directo, tu revisión o tu queja ya están listados para sesión? Registra tus asuntos y la app revisa por ti las listas que publica el Poder Judicial de la Federación: fecha, tipo de sesión, magistrado ponente y secretario. Y la lista completa de los tres colegiados de Cancún la <a href="#listas-cancun">consultas gratis</a>.</p>
                 <div class="sitio-hero-botones">
                     <a class="btn btn-primary btn-lg" href="${APP}?tour=1">Revisar mis asuntos →</a>
+                </div>
+            </div>
+        </section>
+
+        <section class="sitio-seccion" id="listas-cancun">
+            <div class="sitio-ancho">
+                <h2>📋 La lista completa de los colegiados de Cancún, gratis</h2>
+                <p class="sitio-sub">En Tribunales → PJF → «Listas de sesión» ves todo lo que un tribunal colegiado tiene listado, aunque el asunto no sea tuyo o todavía no lo hayas registrado. Las de los tres Tribunales Colegiados del Vigésimo Séptimo Circuito, en Cancún, son gratis y sin límite; las de los colegiados de otros circuitos, con Premium.</p>
+                <ul class="sitio-lista">
+                    <li><strong>Día por día:</strong> cada asunto con su tipo y número, el magistrado ponente, el secretario y la autoridad; después de la sesión, el resultado.</li>
+                    <li><strong>Busca dentro</strong> por número, tipo de asunto, ponente o autoridad. Los asuntos que ya llevas salen marcados.</li>
+                    <li><strong>Guárdalo con un toque:</strong> queda en tus expedientes con su tribunal y su tipo de asunto, listo para que la app lo vigile.</li>
+                    <li><strong>O pregúntaselo al asistente:</strong> «¿qué lista el primer colegiado del 27 esta semana?».</li>
+                </ul>
+                <div class="sitio-hero-botones">
+                    <a class="btn btn-primary btn-lg" href="${APP}#listas-sesion">Ver las listas de Cancún →</a>
                 </div>
             </div>
         </section>
@@ -760,10 +778,11 @@ ${colegiados.map(o => `                            <li>${esc(o)}</li>`).join('\n
 
         <section class="sitio-seccion sitio-alterna">
             <div class="sitio-ancho">
-                <h2>Gratis para probar, automático con Premium</h2>
+                <h2>Gratis en Cancún, automático con Premium</h2>
                 <ul class="sitio-lista">
-                    <li><strong>Plan gratuito:</strong> ${lim.sesiones.limite} consultas de prueba, cuando tú las pidas.</li>
-                    <li><strong>Premium:</strong> la app revisa sola cada vez que la abres y cuando cambias tus expedientes, sin límite. <a href="/#planes">Ver planes Premium</a>.</li>
+                    <li><strong>Gratis y sin límite:</strong> las listas completas de los tres colegiados de Cancún.</li>
+                    <li><strong>Plan gratuito:</strong> ${lim.sesiones.limite} consultas de prueba de la revisión de tus asuntos, cuando tú las pidas.</li>
+                    <li><strong>Premium:</strong> la app revisa sola cada vez que la abres y cuando cambias tus expedientes, sin límite, y consultas las listas de los colegiados de cualquier circuito. <a href="/#planes">Ver planes Premium</a>.</li>
                     <li><strong>En el mismo lugar que lo demás:</strong> tus asuntos federales comparten agenda, pendientes y notas con los del TSJ. <a href="/expedientes-pjf-quintana-roo/">Expedientes federales en Quintana Roo</a>.</li>
                 </ul>
             </div>

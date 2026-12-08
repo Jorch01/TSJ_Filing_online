@@ -516,6 +516,13 @@ window.addEventListener('load', () => {
     if (SECCIONES_ENLAZABLES.includes(seccion)) setTimeout(() => navegarA(seccion), 300);
     // La ventana de los estrados laborales (TCA y Juntas) no es una página:
     // se abre sobre Tribunales.
+    // Las listas de sesión de los Tribunales Colegiados: una pestaña del PJF.
+    if (seccion === 'listas-sesion') {
+        setTimeout(() => {
+            navegarA('pjf');
+            if (typeof cambiarTabPJF === 'function') cambiarTabPJF('sesiones');
+        }, 300);
+    }
     if (seccion === 'estrados-laborales') {
         setTimeout(() => {
             navegarA('busqueda');
@@ -7196,7 +7203,10 @@ async function _errorDeLaAPI(respuesta) {
 
 // Solo se usa la primera vez, antes de que el usuario elija. Que esté aquí no
 // vuelve a ser un problema: si deja de existir, buscarModeloVivo() lo sustituye.
-const GEMINI_MODELO_POR_DEFECTO = 'gemini-2.5-flash';
+// (Hasta dic. 2026 era gemini-2.5-flash, que Google ya no ofrece: el monitor de
+// integraciones lo avisó y la app cambiaba sola a este, el primero de su orden
+// de preferencia —Flash-Lite, del más nuevo al más viejo— que responde.)
+const GEMINI_MODELO_POR_DEFECTO = 'gemini-3.5-flash-lite';
 
 // Orden de preferencia al tener que elegir solos. Flash antes que Pro: el
 // análisis de un acuerdo no necesita el modelo caro, y en el plan gratuito
@@ -10550,6 +10560,9 @@ function cambiarTabPJF(tab) {
         cargarEventosPJF();
     } else if (tab === 'ia') {
         actualizarSelectExpedientesIAPJF();
+    } else if (tab === 'sesiones') {
+        // Listas de sesión de los Tribunales Colegiados (listas-sesion.js).
+        if (typeof LISTAS_SESION !== 'undefined') LISTAS_SESION.mostrar();
     }
 }
 

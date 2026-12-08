@@ -1429,6 +1429,7 @@
             <div class="pjf-tabs">
                 <button class="pjf-tab active" data-pjf-tab="busqueda" onclick="cambiarTabPJF('busqueda')">🔍 Búsqueda</button>
                 <button class="pjf-tab" data-pjf-tab="expedientes" onclick="cambiarTabPJF('expedientes')">📁 Expedientes PJF</button>
+                <button class="pjf-tab" data-pjf-tab="sesiones" onclick="cambiarTabPJF('sesiones')">📋 Listas de sesión</button>
                 <button class="pjf-tab" data-pjf-tab="ia" onclick="cambiarTabPJF('ia')">🤖 Análisis IA</button>
             </div>
 
@@ -1653,6 +1654,32 @@
                         <div class="archivo-toggle" id="archivo-toggle-pjf">
                             <button class="btn btn-outline" onclick="abrirArchivoPJF()">📦 Ver Archivo PJF <span id="count-archivo-badge-pjf" class="badge" style="display:none;">0</span></button>
                         </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB: Listas de sesión de los Tribunales Colegiados (js/listas-sesion.js) -->
+            <div class="pjf-tab-content" id="pjf-tab-sesiones">
+                <div class="card">
+                    <div class="card-header">
+                        <div class="header-with-help">
+                            <h3>📋 Listas de sesión de los Tribunales Colegiados</h3>
+                            <div class="tooltip-container">
+                                <button class="help-btn" type="button">?</button>
+                                <div class="tooltip-content tooltip-left">
+                                    <h4>¿Cómo funciona?</h4>
+                                    <ul>
+                                        <li>Elige el tribunal colegiado y el periodo: ves todo lo que tiene listado para sesión, día por día.</li>
+                                        <li>Los tres colegiados de Cancún son gratis y sin límite; los de otros circuitos, con Premium.</li>
+                                        <li>Busca dentro por número, tipo de asunto, ponente o autoridad. Tus asuntos salen marcados.</li>
+                                        <li>"+ Guardar" lo agrega a tus expedientes PJF con su órgano y tipo de asunto.</li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="card-body">
+                        <div id="listas-sesion"></div>
                     </div>
                 </div>
             </div>
@@ -2807,7 +2834,7 @@
                         <div class="form-group">
                             <label>Modelo</label>
                             <select id="ia-modelo" aria-label="Modelo de Gemini">
-                                <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
                             </select>
                             <p class="text-muted" style="font-size: 0.72rem; margin-top: 0.3rem;">
                                 Pulsa "Ver modelos" para traer los que tu clave puede usar hoy.
@@ -3422,6 +3449,7 @@
     <script src="js/estrados-laborales.js"></script>
     <script src="js/estrados-penales.js"></script>
     <script src="js/sesiones-pjf.js"></script>
+    <script src="js/listas-sesion.js"></script>
     <script src="js/tour.js"></script>
     <script src="js/recomendar.js"></script>
     <script src="js/analitica.js"></script>

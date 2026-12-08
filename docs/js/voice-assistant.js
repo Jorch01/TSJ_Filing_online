@@ -15,10 +15,14 @@
  *   - Varias búsquedas en una orden: varios tipos de asunto, todos los
  *     tipos, varios órganos o juzgados, y TSJ y PJF mezclados
  *   - Consultar la agenda ("¿qué audiencias tengo esta semana?")
+ *   - Consultar la lista de sesión de un Tribunal Colegiado ("¿qué lista el
+ *     primer colegiado del 27 esta semana?", "¿está listado el 486/2026?")
  *
  * Si falta información obligatoria, el asistente PREGUNTA por el dato
  * faltante (por voz y en pantalla) y continúa la conversación hasta
- * completar la acción. Toda acción que modifica datos requiere
+ * completar la acción. Recuerda lo último que se habló (CONTEXTO
+ * RECIENTE), así que se pueden encadenar órdenes: «ábreme los estrados del
+ * 456/2025 del primero civil» y luego «regístralo». Toda acción que modifica datos requiere
  * confirmación explícita del usuario (botón o respondiendo "sí").
  *
  * Requisitos: API Key de Groq configurada (la misma del Análisis IA).
@@ -115,6 +119,7 @@
                 'Mueve el 123/2025 a la carpeta del caso García',
                 'Ponle la etiqueta Zafiro al 45/2026 (si no existe, la crea con un color libre)',
                 'Archiva el expediente 88/2024 como concluido',
+                'Ábreme los estrados del 456/2025 del primero civil de Cancún… y luego: «regístralo»',
                 'Deshaz lo último'
             ]
         },
@@ -151,6 +156,8 @@
                 'Abre el estrado del amparo directo 486/2026 del primer tribunal colegiado del 27 circuito',
                 'Ábreme los estrados del amparo en revisión 12/2026 del segundo colegiado del XXVII circuito',
                 'Busca el amparo directo 486/2026 en los tres colegiados del 27 circuito',
+                '¿Qué lista el primer colegiado del 27 esta semana?',
+                '¿Está listado el amparo directo 486/2026 en el segundo colegiado del 27?',
                 'Busca el amparo directo 100/2026 en los colegiados del 27 y del 28 circuito',
                 'Busca la queja y el amparo directo 486/2026 en el primer colegiado del 27 circuito',
                 'Busca el 55/2026 en todos los tipos de asunto del segundo colegiado del 27 circuito',
@@ -187,6 +194,7 @@
         'Si falta un dato (hora, juzgado…), te lo preguntaré; puedes responder por voz o escribiendo.',
         'Para un finiquito o liquidación dime lo que sepas; te pido lo que falte (cómo terminó, fechas, salario) hasta poder calcular, y luego puedes ajustarlo: "¿y si fueron 6 meses de juicio?".',
         'Si mencionas un expediente de tu catálogo, uso su juzgado guardado automáticamente en las búsquedas.',
+        'Puedes encadenar órdenes: después de consultar un asunto («ábreme los estrados del 456/2025 del primero civil»), di «regístralo», «agéndale la audiencia el jueves» o «ponle una nota» y uso el número y el juzgado que acabas de consultar, sin volver a preguntártelos.',
         'Puedes pedir varias búsquedas en una sola orden: varios tipos de asunto ("la queja y el amparo directo"), "en todos los tipos de asunto", varios órganos, o asuntos del TSJ y del PJF juntos. Antes de abrir te enseño la lista.',
         'Puedes pedir lo mismo para varios expedientes en una sola orden: "un recordatorio el viernes en todos los asuntos de AHO" (de una carpeta, un cliente o un tipo de asunto) o nombrándolos. Los recordatorios quedan en Pendientes, no en el calendario. Antes de guardar te enseño la lista completa, y "deshaz lo último" los revierte todos juntos.',
         'Para cambiar un evento basta con decir cuál y qué cambia: "pospón una semana la audiencia del 123/2025", "agrégale a la descripción…". Antes de guardar te enseño el antes y el después.',
@@ -593,6 +601,7 @@
         div.innerHTML = htmlSeguro;
         chat.appendChild(div);
         chat.scrollTop = chat.scrollHeight;
+        if (rol !== 'usuario') ultimoMensajeAsistente = div.textContent || '';
         return div;
     }
 
@@ -857,7 +866,7 @@
         'crear_expediente', 'editar_expediente', 'archivar_expediente', 'crear_nota',
         'crear_pendiente', 'completar_pendiente', 'consultar_pendientes', 'mover_a_carpeta',
         'abrir_expediente', 'deshacer', 'buscar_local', 'buscar_tsj', 'buscar_pjf',
-        'buscar_varios', 'calcular_laboral', 'navegar', 'responder'
+        'buscar_varios', 'calcular_laboral', 'navegar', 'consultar_lista_sesion', 'responder'
     ]);
 
     const NO_ENTENDI = 'No entendí qué hacer con eso, así que no hice nada. ¿Me lo pides de otra forma?';
@@ -1221,6 +1230,239 @@
         return orden;
     }
 
+    // ==================== CONTEXTO RECIENTE ====================
+    // Al terminar cada acción se vacía la conversación con el modelo: así no
+    // repite nada que no se le pidió y no crece sin control. Pero con ella se
+    // iba también de qué se estaba hablando, y las peticiones encadenadas
+    // fallaban: «ábreme los estrados del 123/2025 del primero civil» y luego
+    // «regístralo» volvía a preguntar el número y el juzgado. Ahora, al cerrar
+    // cada intercambio, se guarda un resumen corto —qué pidió el usuario, qué
+    // hizo la app y con qué asuntos: número, juzgado u órgano, tipo de asunto—
+    // y los últimos van en el prompt (CONTEXTO RECIENTE). Vive solo en memoria,
+    // mientras la página está abierta, y caduca sola.
+
+    const MAX_CONTEXTO = 4;                       // intercambios que se recuerdan
+    const VIDA_CONTEXTO_MS = 30 * 60 * 1000;      // y por cuánto tiempo
+    const MAX_ASUNTOS_POR_INTERCAMBIO = 8;
+    const MAX_ORGANOS_POR_ASUNTO = 5;
+
+    let contextoReciente = [];       // del más reciente al más antiguo
+    let pedidosDelIntercambio = [];  // lo que dijo el usuario desde el último cierre
+    let ordenEnCurso = null;         // la orden que se está atendiendo, para el cierre
+    let ultimoMensajeAsistente = ''; // lo último que contestó la app, en texto
+
+    function aTexto(v) {
+        return v == null ? '' : String(v).trim();
+    }
+
+    function textoCorto(v, max) {
+        const t = aTexto(v).replace(/\s+/g, ' ');
+        return t.length > max ? t.slice(0, max - 1) + '…' : t;
+    }
+
+    // "0123 / 2025", "123 diagonal 2025" y "123/2025" son el mismo número.
+    function claveDeNumero(v) {
+        return normalizar(aTexto(v))
+            .replace(/\s*(diagonal|barra)\s*/g, '/')
+            .replace(/\s+/g, '')
+            .replace(/(^|\/)0+(?=\d)/g, '$1');
+    }
+
+    /**
+     * Los asuntos que tocó una orden, uno por cada número y órgano: de lo ya
+     * resuelto (las consultas de una búsqueda) cuando lo hay, si no de sus
+     * parámetros. Sin agrupar todavía.
+     */
+    function asuntosDeOrden(accion, p, plan, profundidad = 0) {
+        p = p && typeof p === 'object' ? p : {};
+        const sueltos = [];
+        if (plan && Array.isArray(plan.consultas) && plan.consultas.length) {
+            for (const c of plan.consultas) {
+                sueltos.push({ numero: c.numero, institucion: c.institucion, organo: c.organo, tipo: c.tipo });
+            }
+        } else if (accion === 'buscar_varios' || accion === 'varias') {
+            const lista = accion === 'varias' ? p.acciones : p.busquedas;
+            if (profundidad < 2) {
+                for (const x of Array.isArray(lista) ? lista : []) {
+                    if (x && typeof x === 'object') {
+                        sueltos.push(...asuntosDeOrden(nombreDeAccion(x.accion), x.parametros, null, profundidad + 1));
+                    }
+                }
+            }
+        } else if (accion === 'buscar_tsj') {
+            const organos = textosDe(p.juzgados, p.juzgado);
+            if (!organos.length && aTexto(p.ambito)) organos.push('todos los juzgados (' + aTexto(p.ambito) + ')');
+            for (const n of textosDe(p.valores, p.valor)) {
+                for (const o of organos.length ? organos : [null]) sueltos.push({ numero: n, institucion: 'TSJ', organo: o });
+            }
+        } else if (accion === 'buscar_pjf') {
+            const organos = textosDe(p.organismos, p.organismo);
+            const tipos = textosDe(p.tiposAsunto, p.tipoAsunto);
+            for (const n of textosDe(p.numeros, p.numero)) {
+                for (const o of organos.length ? organos : [null]) {
+                    for (const t of tipos.length ? tipos : [null]) sueltos.push({ numero: n, institucion: 'PJF', organo: o, tipo: t });
+                }
+            }
+        } else if (accion === 'crear_expediente') {
+            const esNombre = p.tipoRegistro === 'nombre';
+            sueltos.push({
+                numero: esNombre ? null : p.valor, nombre: esNombre ? p.valor : null,
+                institucion: aTexto(p.institucion) || 'TSJ', organo: p.juzgado, tipo: p.tipoAsunto
+            });
+        } else if (accion === 'buscar_local') {
+            if (aTexto(p.consulta)) sueltos.push({ referencia: p.consulta });
+        } else if (accion === 'consultar_lista_sesion') {
+            if (aTexto(p.numero)) sueltos.push({ numero: p.numero, institucion: 'PJF', organo: p.organismo });
+        }
+        // Lo que se refiere a un expediente suyo (o a un grupo), en cualquier acción.
+        if (aTexto(p.paraTodosLosDe)) sueltos.push({ grupo: aTexto(p.paraTodosLosDe) });
+        if (p.expedienteId != null && p.expedienteId !== '' && !isNaN(Number(p.expedienteId))) {
+            sueltos.push({ expedienteId: Number(p.expedienteId) });
+        }
+        const ref = aTexto(p.expedienteRef) || aTexto(p.expedienteTexto);
+        if (ref) sueltos.push({ referencia: ref });
+        return sueltos;
+    }
+
+    /**
+     * Junta los asuntos: el mismo número en varios órganos o con varios tipos
+     * de asunto es UN asunto con sus órganos y tipos. Una referencia que es el
+     * mismo número que otro asunto no se repite.
+     */
+    function agruparAsuntos(sueltos) {
+        const grupos = new Map();
+        const orden = [];
+        for (const s of sueltos) {
+            if (!s) continue;
+            const numero = aTexto(s.numero);
+            const nombre = aTexto(s.nombre);
+            let clave = null;
+            if (numero) clave = 'n:' + claveDeNumero(numero) + '|' + aTexto(s.institucion);
+            else if (nombre) clave = 'm:' + normalizar(nombre);
+            else if (s.expedienteId != null) clave = 'i:' + s.expedienteId;
+            else if (aTexto(s.grupo)) clave = 'g:' + normalizar(s.grupo);
+            else if (aTexto(s.referencia)) clave = 'r:' + claveDeNumero(s.referencia);
+            if (!clave) continue;
+            let g = grupos.get(clave);
+            if (!g) {
+                g = { organos: [], tipos: [] };
+                if (numero) g.numero = numero;
+                if (nombre) g.nombre = nombre;
+                if (s.expedienteId != null) g.expedienteId = s.expedienteId;
+                if (aTexto(s.grupo)) g.grupo = aTexto(s.grupo);
+                if (!numero && !nombre && s.expedienteId == null && !aTexto(s.grupo)) g.referencia = aTexto(s.referencia);
+                if (aTexto(s.institucion)) g.institucion = aTexto(s.institucion);
+                grupos.set(clave, g);
+                orden.push(clave);
+            }
+            const o = aTexto(s.organo);
+            if (o && !g.organos.some(x => normalizar(x) === normalizar(o))) g.organos.push(o);
+            const t = aTexto(s.tipo);
+            if (t && !g.tipos.some(x => normalizar(x) === normalizar(t))) g.tipos.push(t);
+        }
+        const numeros = new Set(orden.filter(k => k.startsWith('n:')).map(k => k.slice(2).split('|')[0]));
+        return orden
+            .filter(k => !(k.startsWith('r:') && numeros.has(k.slice(2))))
+            .map(k => {
+                const g = grupos.get(k);
+                const a = {};
+                for (const campo of ['numero', 'nombre', 'referencia', 'grupo', 'expedienteId', 'institucion']) {
+                    if (g[campo] !== undefined) a[campo] = g[campo];
+                }
+                if (g.organos.length === 1) a.juzgado = g.organos[0];
+                else if (g.organos.length > 1) {
+                    a.organos = g.organos.slice(0, MAX_ORGANOS_POR_ASUNTO);
+                    if (g.organos.length > MAX_ORGANOS_POR_ASUNTO) a.organos.push(`y ${g.organos.length - MAX_ORGANOS_POR_ASUNTO} más`);
+                }
+                if (g.tipos.length === 1) a.tipoAsunto = g.tipos[0];
+                else if (g.tipos.length > 1) a.tiposAsunto = g.tipos.slice(0, MAX_ORGANOS_POR_ASUNTO);
+                return a;
+            });
+    }
+
+    /**
+     * Cierra el intercambio: anota en el contexto lo que pidió el usuario, qué
+     * hizo la app (o qué contestó) y con qué asuntos, y vacía la conversación.
+     * resultado: lo que se le dijo al usuario; si no se da, el último mensaje.
+     */
+    function cerrarIntercambio(resultado) {
+        const orden = ordenEnCurso;
+        const pidio = pedidosDelIntercambio.slice(-3).map(t => textoCorto(t, 240)).filter(Boolean);
+        if (pidio.length) {
+            let asuntos = [];
+            try {
+                if (orden) asuntos = agruparAsuntos(asuntosDeOrden(orden.accion, orden.parametros, orden._plan));
+            } catch (e) { asuntos = []; /* el contexto nunca tumba una acción */ }
+            contextoReciente.unshift({
+                cuando: Date.now(),
+                pidio,
+                accion: orden && orden.accion ? orden.accion : null,
+                resultado: textoCorto(aTexto(resultado) || ultimoMensajeAsistente, 300),
+                asuntos: asuntos.slice(0, MAX_ASUNTOS_POR_INTERCAMBIO)
+            });
+            contextoReciente = contextoReciente.slice(0, MAX_CONTEXTO);
+        }
+        pedidosDelIntercambio = [];
+        ordenEnCurso = null;
+        conversacion = [];
+    }
+
+    function haceCuanto(ms) {
+        const min = Math.floor(ms / 60000);
+        return min < 1 ? 'hace menos de un minuto' : min === 1 ? 'hace 1 minuto' : `hace ${min} minutos`;
+    }
+
+    /**
+     * El contexto como lo ve el modelo, sin lo caducado. Cada asunto dice si
+     * ya está en el catálogo del usuario (y con qué id), comparando contra
+     * TODOS sus expedientes, no solo los que caben en el prompt.
+     */
+    function contextoParaElModelo(expedientes, ahoraMs) {
+        contextoReciente = contextoReciente.filter(c => ahoraMs - c.cuando < VIDA_CONTEXTO_MS);
+        const lista = Array.isArray(expedientes) ? expedientes : [];
+        const conCatalogo = (a) => {
+            const r = { ...a };
+            if (r.grupo) return r;
+            let exp = null;
+            if (r.expedienteId != null) exp = lista.find(e => e.id === r.expedienteId) || null;
+            if (!exp && (r.numero || r.nombre || r.referencia)) {
+                const clave = r.numero ? claveDeNumero(r.numero) : null;
+                const texto = normalizar(r.nombre || r.referencia || '');
+                const mismos = lista.filter(e => clave
+                    ? claveDeNumero(e.numero) === clave
+                    : (normalizar(e.nombre) === texto || claveDeNumero(e.numero) === claveDeNumero(texto)));
+                // Con el mismo número en varios juzgados, el del contexto decide.
+                const delJuzgado = r.juzgado ? mismos.filter(e => normalizar(e.juzgado) === normalizar(r.juzgado)) : [];
+                const candidatos = delJuzgado.length ? delJuzgado : mismos;
+                if (candidatos.length === 1) exp = candidatos[0];
+                else if (candidatos.length > 1) { r.enCatalogo = true; r.coincidenEnCatalogo = candidatos.length; return r; }
+            }
+            if (exp) {
+                r.enCatalogo = true;
+                r.expedienteId = exp.id;
+                if (!r.numero && exp.numero) r.numero = exp.numero;
+                if (!r.juzgado && !r.organos && exp.juzgado) r.juzgado = exp.juzgado;
+                if (!r.institucion) r.institucion = exp.institucion || 'TSJ';
+                if (exp._arch || exp.archivado) r.archivado = true;
+            } else if (r.numero || r.nombre || r.referencia) {
+                r.enCatalogo = false;
+            }
+            return r;
+        };
+        return contextoReciente.map(c => {
+            const x = { hace: haceCuanto(ahoraMs - c.cuando), pidio: c.pidio };
+            if (c.accion) x.hizo = c.accion;
+            if (c.resultado) x.resultado = c.resultado;
+            if (c.asuntos.length) x.asuntos = c.asuntos.map(conCatalogo);
+            return x;
+        });
+    }
+
+    // ¿Un número de expediente ("123/2025", "45 diagonal 2026")?
+    function pareceNumeroDeExpediente(v) {
+        return /^\s*\d{1,6}\s*(\/|diagonal|barra)\s*\d{2,4}\s*$/i.test(aTexto(v));
+    }
+
     // ==================== FLUJO PRINCIPAL ====================
 
     async function procesarEntradaUsuario(texto) {
@@ -1250,11 +1492,13 @@
             // Cualquier otra cosa se trata como corrección a la acción propuesta
             ocultarConfirmacion();
             accionPendiente = null;
+            pedidosDelIntercambio.push(texto);
             conversacion.push({ role: 'user', content: 'Quiero corregir la acción propuesta: ' + texto });
             await interpretar();
             return;
         }
 
+        pedidosDelIntercambio.push(texto);
         conversacion.push({ role: 'user', content: texto });
         await interpretar();
     }
@@ -1265,6 +1509,8 @@
 
         if (conversacion.length > MAX_TURNOS) {
             conversacion = [];
+            pedidosDelIntercambio = [];
+            ordenEnCurso = null;
             accionPendiente = null;
             agregarMensaje('asistente', 'La conversación se hizo muy larga y la reinicié. Repite tu instrucción, por favor.');
             return;
@@ -1284,6 +1530,7 @@
             setStatus('', false);
             console.error('[VOZ] Error interpretando:', e);
             agregarMensaje('asistente', '⚠️ ' + esc(e.message || 'No pude procesar la instrucción. Intenta de nuevo.'));
+            // La conversación sigue como estaba: "inténtalo otra vez" parte de ahí.
         }
     }
 
@@ -1292,6 +1539,7 @@
         r = normalizarOrden(r);
         const accion = r.accion || 'responder';
         const p = r.parametros || {};
+        ordenEnCurso = r;
 
         // 1) Falta información → preguntar y seguir escuchando
         if (r.faltan_datos && r.pregunta) {
@@ -1379,11 +1627,14 @@
     }
 
     function cancelarAccion() {
+        // Lo cancelado también se recuerda: «no, mejor en el segundo civil»
+        // parte de lo que se iba a hacer, sin volver a dictarlo todo.
+        if (accionPendiente) ordenEnCurso = accionPendiente;
         accionPendiente = null;
         ocultarConfirmacion();
         estado = Estado.INACTIVO;
-        conversacion = [];
         agregarMensaje('asistente', 'Acción cancelada. ¿Algo más?');
+        cerrarIntercambio('El usuario lo canceló: no se hizo nada.');
         hablar('Cancelado');
     }
 
@@ -1396,7 +1647,8 @@
             const mensajeFinal = textoLimpio(r.respuesta) || textoLimpio(r.resumen) || NO_ENTENDI;
             agregarMensaje('asistente', esc(mensajeFinal));
             hablar(mensajeFinal);
-            conversacion = [];
+            ordenEnCurso = r;
+            cerrarIntercambio(mensajeFinal);
             return;
         }
         await ejecutarAccionResuelta(accion, p, r._plan);
@@ -1407,6 +1659,8 @@
     // varias posibilidades. "plan" es lo ya resuelto antes de confirmar
     // (búsquedas y cambios a eventos): se ejecuta tal cual se enseñó.
     async function ejecutarAccionResuelta(accion, p, plan) {
+        // Lo que de verdad se ejecuta (con lo ya resuelto) es lo que se recuerda.
+        ordenEnCurso = { accion, parametros: p, _plan: plan };
         try {
             let mensajeFinal = '';
             switch (accion) {
@@ -1431,20 +1685,21 @@
                 case 'buscar_varios':       mensajeFinal = plan ? ejecutarPlanBusqueda(plan) : await accBuscarVarios(p); break;
                 case 'calcular_laboral':    mensajeFinal = await accCalcularLaboral(p); break;
                 case 'navegar':             mensajeFinal = accNavegar(p); break;
+                case 'consultar_lista_sesion': mensajeFinal = await accConsultarListaSesion(p); break;
                 default:
                     // Una acción que no existe no hizo nada: decirlo, en vez
                     // del «Listo.» que hacía creer que sí.
                     console.warn('[VOZ] Acción desconocida:', accion);
                     agregarMensaje('asistente', esc(NO_ENTENDI));
                     hablar(NO_ENTENDI);
-                    conversacion = [];
+                    cerrarIntercambio(NO_ENTENDI);
                     return;
             }
             if (mensajeFinal) {
                 agregarMensaje('asistente', '✅ ' + esc(mensajeFinal));
                 hablar(mensajeFinal);
             }
-            conversacion = [];
+            cerrarIntercambio(mensajeFinal);
         } catch (e) {
             informarFallo(e);
         }
@@ -1461,13 +1716,13 @@
         if (e._esAviso) {
             agregarMensaje('asistente', esc(e.message));
             hablar(e.message);
-            conversacion = [];
+            cerrarIntercambio(e.message);
             return;
         }
         console.error('[VOZ] Error ejecutando acción:', e);
         agregarMensaje('asistente', '⚠️ Error: ' + esc(e.message));
         hablar('Ocurrió un error: ' + e.message);
-        conversacion = [];
+        cerrarIntercambio('Error: ' + e.message);
     }
 
     // ==================== ETIQUETAS (CARPETAS) ====================
@@ -3005,6 +3260,10 @@
         if (r.estado === 'unico') return r.expediente;
 
         if (r.estado === 'ninguno') {
+            // Un número que no tiene: lo más probable es que sea un asunto nuevo.
+            if (/^\s*\d{1,6}\s*(\/|diagonal|barra)\s*\d{2,4}\s*$/i.test(ref)) {
+                throw ErrorAviso(`No tienes el expediente ${ref.trim()} en tu catálogo. Si es nuevo, puedo darlo de alta: dime en qué juzgado u órgano está.`);
+            }
             throw ErrorAviso(`No encontré ningún expediente que coincida con "${ref}". Revisa el dato o dime otro.`);
         }
 
@@ -3083,6 +3342,46 @@
         return `Abrí el expediente ${exp.numero || exp.nombre}.`;
     }
 
+    // La lista de sesión de un Tribunal Colegiado (listas-sesion.js): abre la
+    // pestaña con ese tribunal y periodo, consulta y dice lo que encontró. Las
+    // de los colegiados de Cancún son libres; las de otros circuitos, de
+    // Premium (la pestaña lo explica). No guarda nada.
+    async function accConsultarListaSesion(p) {
+        if (typeof LISTAS_SESION === 'undefined') throw new Error('Las listas de sesión no están disponibles en esta página');
+        if (typeof asegurarCatalogosPJF === 'function') await asegurarCatalogosPJF();
+        const dicho = textoLimpio(p.organismo);
+        let org = null;
+        if (dicho) {
+            org = typeof buscarOrganismoPJF === 'function' ? buscarOrganismoPJF(dicho) : null;
+            if (!org || Number(org.tipoOrganismoId) !== LISTAS_SESION.CONFIG.tipoOrganismoId) {
+                throw ErrorAviso(`No identifiqué el tribunal colegiado "${dicho}". Dímelo como "el primer colegiado del 27 circuito".`);
+            }
+        }
+        const periodo = ['esta', 'dos', 'cuatro'].includes(p.periodo) ? p.periodo : undefined;
+        const numero = textoLimpio(p.numero != null ? String(p.numero) : '');
+        cerrarPanel();
+        const r = await LISTAS_SESION.abrirCon({ organismoId: org ? org.id : undefined, periodo, filtro: p.filtro, buscar: numero });
+        const nombre = org ? org.nombre : 'el tribunal';
+        if (!r) return `Te abrí las listas de sesión de ${nombre}.`;
+        const cuando = LISTAS_SESION.periodoTexto(r.rango);
+        // Si el PJF no contestó, no se puede afirmar que algo «no aparece».
+        const incompleta = r.completo === false;
+        if (incompleta && !r.sesiones.length) {
+            throw ErrorAviso(`El sistema del Poder Judicial de la Federación no respondió y no pude leer la lista de sesión de ${r.nombre}. Vuelve a intentarlo en unos minutos.`);
+        }
+        const aviso = incompleta ? ' Ojo: no se pudieron leer todas las listas del periodo.' : '';
+        if (numero) {
+            const hay = LISTAS_SESION.filtrar(r.sesiones, numero);
+            if (!hay.length) return `El ${numero} no aparece en ${incompleta ? 'lo que pude leer de ' : ''}la lista de sesión de ${r.nombre} ${cuando}.` + aviso;
+            const fechas = [...new Set(hay.map(s => LISTAS_SESION.fechaLarga(s.fechaSesion)))].join(' y ');
+            return `Sí: el ${numero} está listado en ${r.nombre} para el ${fechas.charAt(0).toLowerCase() + fechas.slice(1)}. Te dejé la lista abierta.`;
+        }
+        const total = r.sesiones.length;
+        return (total
+            ? `${r.nombre} tiene ${total} ${total === 1 ? 'asunto listado' : 'asuntos listados'} ${cuando}. Te dejé la lista abierta.`
+            : `${r.nombre} no tiene asuntos listados ${cuando}.`) + aviso;
+    }
+
     async function accBuscarLocal(p) {
         const consulta = (p.consulta || p.expedienteRef || '').trim();
         if (!consulta) throw new Error('¿Qué expediente busco?');
@@ -3093,7 +3392,9 @@
         const resultados = candidatos.map(c => ({ ...c.expediente, _arch: c.archivado, _motivo: c.motivo }));
 
         if (!resultados.length) {
-            const msg = 'No encontré expedientes que coincidan con "' + p.consulta + '".';
+            const msg = pareceNumeroDeExpediente(consulta)
+                ? `No tienes el expediente ${consulta} en tu catálogo. Si es nuevo, puedo darlo de alta: dime en qué juzgado u órgano está.`
+                : 'No encontré expedientes que coincidan con "' + consulta + '".';
             agregarMensaje('asistente', esc(msg));
             hablar(msg);
             conversacion = [];
@@ -4217,12 +4518,13 @@
         const TOPE_CATALOGO = 250;
         let catalogo = [];
         let totalExpedientes = 0;
+        let todos = [];
         try {
             const activos = await obtenerExpedientes();
             const archivados = typeof obtenerExpedientesArchivados === 'function'
                 ? await obtenerExpedientesArchivados().catch(() => []) : [];
             totalExpedientes = activos.length + archivados.length;
-            const todos = activos.concat(archivados.map(e => ({ ...e, _arch: true })));
+            todos = activos.concat(archivados.map(e => ({ ...e, _arch: true })));
             catalogo = todos.slice(0, TOPE_CATALOGO).map(e => ({
                 id: e.id,
                 numero: e.numero || null,
@@ -4259,6 +4561,10 @@
             agenda = agendaParaElModelo(await obtenerEventos(), await mapaDeExpedientes(), Date.now());
         } catch (e) { /* base aún no lista */ }
 
+        // Lo último que se habló, para las peticiones encadenadas.
+        let contexto = [];
+        try { contexto = contextoParaElModelo(todos, Date.now()); } catch (e) { contexto = []; }
+
         const juzgadosTSJ = typeof nombresCatalogoTSJ === 'function' ? nombresCatalogoTSJ() : []
             .concat(typeof JUZGADOS !== 'undefined' ? Object.keys(JUZGADOS) : [])
             .concat(typeof SALAS_SEGUNDA_INSTANCIA !== 'undefined' ? Object.keys(SALAS_SEGUNDA_INSTANCIA) : []);
@@ -4280,6 +4586,16 @@ ${agenda.total > agenda.lista.length ? 'ATENCIÓN: la lista de eventos es parcia
 
 ${ultimoCalculoLaboral ? `ÚLTIMO CÁLCULO LABORAL (parámetros de calcular_laboral; úsalos si pide ajustarlo):
 ${JSON.stringify(ultimoCalculoLaboral)}
+
+` : ''}${contexto.length ? `CONTEXTO RECIENTE (lo último que pidió el usuario en esta sesión y lo que hizo la app, del más reciente al más antiguo; en "asuntos": número, institución, juzgado u órgano, tipo de asunto, y si ya está en su catálogo —enCatalogo, con su expedienteId—):
+${JSON.stringify(contexto)}
+
+CÓMO USAR EL CONTEXTO RECIENTE:
+- Sirve para lo que el usuario dice en relación con lo anterior: "ese", "ese expediente", "el mismo", "ahí", "también", "regístralo", "dalo de alta", "agrégalo a mis expedientes", "guárdalo", "agéndale", "ponle una nota", "ábrelo", "ahora en el segundo civil". Toma de ahí el número, la institución, el juzgado u órgano y el tipo de asunto, y NO los vuelvas a preguntar.
+- Registrar lo que se acaba de consultar ("regístralo", "dalo de alta", "agrégalo a mis expedientes", "regístralo en el tribunal") cuando NO está en su catálogo (enCatalogo:false) → crear_expediente con valor = su número, su institución, juzgado = su juzgado u órgano (para el TSJ, el nombre EXACTO que trae el contexto) y tipoAsunto (PJF). Si ahora nombra otro juzgado u órgano, el que dice ahora manda. No lo busques con expedienteRef: es un alta nueva. Si lo único que falta es el juzgado u órgano, pregunta SOLO eso.
+- Si ya está en su catálogo (enCatalogo:true con expedienteId), usa ese expedienteId en lo que pida sobre él (agendar, nota, pendiente, abrir, estrados) y no lo vuelvas a crear: si pide registrarlo, respóndele que ya lo tiene.
+- Si en el contexto hay varios asuntos, o un asunto con varios órganos, y no queda claro a cuál se refiere, pregunta SOLO cuál (una pregunta corta que los nombre), no todos los datos.
+- Si la instrucción nueva no tiene que ver con el contexto, ignóralo. Nunca repitas una acción del contexto que el usuario no volvió a pedir.
 
 ` : ''}JUZGADOS TSJ QUINTANA ROO VÁLIDOS (usa el nombre EXACTO):
 ${JSON.stringify(juzgadosTSJ)}
@@ -4419,6 +4735,10 @@ CÓMO DECIDIR ENTRE ESTRADOS DEL TSJ Y DEL PJF (importante):
     - Cosas distintas: "agenda la audiencia en el 123/2025 y deja una nota en el 45/2026" → una entrada crear_evento y una crear_nota.
     - Si el título del recordatorio no lo dijo, pregunta UNA vez (faltan_datos=true) en lugar de inventarlo.
     - Para editar o borrar varios EVENTOS usa editar_evento / eliminar_evento (ya aceptan listas), y para varias búsquedas en estrados buscar_varios; ni unas ni otras van dentro de "varias".
+19. "consultar_lista_sesion": {organismo:texto o null, numero:texto o null, periodo:"esta"|"dos"|"cuatro" o null, filtro:"sesion"|"lista" o null} — LA LISTA DE SESIÓN de un Tribunal Colegiado de Circuito: "¿qué lista el primer colegiado del 27 esta semana?", "ábreme la lista de sesión del segundo colegiado", "¿está listado el amparo directo 486/2026 en el primer colegiado?", "¿cuándo sesionan el 55/2026?".
+    - "organismo": el tribunal TAL CUAL lo diga ("primer colegiado del 27 circuito"); null si no lo dice (se usa el último que eligió). "numero": solo si pregunta por un asunto concreto. "periodo": "esta" (esta semana), "dos" (esta y la próxima, la de siempre) o "cuatro" (las próximas 4 semanas); null si no lo dice.
+    - Es para saber qué se va a SESIONAR (o qué se sesionó): "listado", "lista de sesión", "sesiona", "sesión". Para ver los acuerdos o estrados de un expediente es buscar_pjf, no esta.
+    - Las listas de los tres colegiados de Cancún (27º circuito) son gratis; las de otros circuitos, de Premium: la app se lo explica al usuario. No pidas confirmación: no cambia nada.
 
 CÓMO REFERIRSE A UN EXPEDIENTE (importante):
 - Toda acción que reciba "expedienteId" acepta también "expedienteRef": el texto TAL CUAL lo dijo el usuario para referirse al expediente ("el 123", "lo de Ramírez", "el del juzgado segundo", "123 diagonal 2025").
@@ -4429,6 +4749,7 @@ CÓMO REFERIRSE A UN EXPEDIENTE (importante):
 REGLAS:
 - Si falta un dato OBLIGATORIO para la acción: faltan_datos=true y "pregunta" con UNA pregunta corta y específica. Conserva en "parametros" todo lo que ya sepas.
 - En turnos siguientes el usuario responderá tu pregunta: integra su respuesta y devuelve la acción COMPLETA actualizada (con todos los parámetros acumulados).
+- Antes de preguntar un dato, búscalo en el CONTEXTO RECIENTE (si lo hay): si ahí está, úsalo y no lo preguntes.
 - Si la referencia a un expediente o evento es ambigua (varios candidatos), no adivines: usa expedienteRef (expedientes) o "buscar" con eventoId null (eventos) y la app le enseña las opciones.
 - Lo mismo para varios expedientes, o varias cosas en una orden, es SIEMPRE posible: usa "varias". No respondas "no puedo manejar varias peticiones".
 - "resumen" siempre en español, específico y corto (ej: 'Agendar audiencia del exp. 123/2025 el jueves 30 de julio a las 10:00').
