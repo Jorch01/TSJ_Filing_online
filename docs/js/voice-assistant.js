@@ -117,6 +117,7 @@
                 'Cambia el comentario del 123/2025 a "pendiente de sentencia"',
                 'Cambia el juzgado del 88/2024 al Segundo Mercantil de Cancún',
                 'Mueve el 123/2025 a la carpeta del caso García',
+                'Ponle la etiqueta Zafiro al 45/2026 (si no existe, la crea con un color libre)',
                 'Archiva el expediente 88/2024 como concluido',
                 'Ábreme los estrados del 456/2025 del primero civil de Cancún… y luego: «regístralo»',
                 'Deshaz lo último'
@@ -293,6 +294,8 @@
                 for (const ev of u.eventos) await crearEventoCore(ev);
                 break;
             case 'expediente_creado':    await eliminarExpedienteCore(u.id, true); break;
+            // Va primero en su lote y se deshace al último, ya vacía.
+            case 'carpeta_creada':       await quitarCarpetaCreada(u.id); break;
             case 'expediente_editado':   await actualizarExpedienteCore(u.id, u.antes); break;
             case 'expediente_archivado': await archivarExpedienteCore(u.id, false); break;
             case 'nota_creada':          await eliminarNotaCore(u.id); break;
@@ -932,6 +935,101 @@
         return null;
     }
 
+    // La carpeta (la "etiqueta" del expediente) llega con muchos nombres:
+    // "carpeta", "etiqueta", una lista de "etiquetas", "carpetaNombre", un
+    // objeto {id, nombre}, o el nombre puesto en "carpetaId". Se deja en
+    // "carpeta" (el nombre), "carpetaId" y "carpetaNueva"; si pidió varias, las
+    // demás van a "carpetasDeMas", porque un expediente lleva una sola.
+    const CLAVES_CARPETA = ['carpeta', 'carpetaId', 'carpetaNueva', 'carpetasDeMas'];
+    const CLAVES_NOMBRE_CARPETA = ['carpeta', 'carpetas', 'etiqueta', 'etiquetas', 'carpetaNombre', 'nombreCarpeta', 'carpeta_nombre', 'nombre_carpeta'];
+    const CLAVES_CARPETA_NUEVA = ['carpetaNueva', 'etiquetaNueva', 'nuevaCarpeta', 'nuevaEtiqueta'];
+
+    function acomodarCarpeta(p) {
+        if (!p || typeof p !== 'object' || Array.isArray(p)) return p;
+        const out = { ...p };
+        const nombres = [];
+        let id = out.carpetaId;
+        let nueva = false;
+        for (const k of CLAVES_NOMBRE_CARPETA) {
+            if (!(k in out)) continue;
+            const v = out[k];
+            delete out[k];
+            for (const x of Array.isArray(v) ? v : [v]) {
+                if (x && typeof x === 'object') {
+                    if (id == null && x.id != null) id = x.id;
+                    if (textoLimpio(x.nombre)) nombres.push(x.nombre.trim());
+                    if (x.nueva === true) nueva = true;
+                } else if (typeof x === 'number') {
+                    if (id == null) id = x;
+                } else if (textoLimpio(x)) {
+                    nombres.push(x.trim());
+                }
+            }
+        }
+        // "carpetaId": "Zafiro" es un nombre, no un id.
+        if (typeof id === 'string' && id.trim() && !/^\d+$/.test(id.trim())) { nombres.unshift(id.trim()); id = null; }
+        else if (typeof id === 'string') id = id.trim() ? parseInt(id, 10) : null;
+        for (const k of CLAVES_CARPETA_NUEVA) {
+            if (!(k in out)) continue;
+            if (out[k] === true || out[k] === 'true') nueva = true;
+            delete out[k];
+        }
+        const mismo = (a, b) => a.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') === b.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const distintos = nombres.filter((n, i) => nombres.findIndex(m => mismo(m, n)) === i);
+        if (distintos.length) out.carpeta = distintos[0];
+        if (distintos.length > 1) out.carpetasDeMas = distintos.slice(1);
+        if (id !== undefined) out.carpetaId = id;
+        if (nueva) out.carpetaNueva = true;
+        return out;
+    }
+
+    // Los parámetros de una acción con la carpeta en su lugar. En
+    // editar_expediente va dentro de "cambios", aunque llegue suelta.
+    function acomodarParametros(accion, p) {
+        if (accion === 'crear_expediente' || accion === 'mover_a_carpeta') return acomodarCarpeta(p);
+        if (accion !== 'editar_expediente' || !p || typeof p !== 'object') return p;
+        const sueltas = {};
+        for (const k of CLAVES_NOMBRE_CARPETA.concat(CLAVES_CARPETA_NUEVA, ['carpetaId'])) {
+            if (k in p) sueltas[k] = p[k];
+        }
+        const dentro = p.cambios && typeof p.cambios === 'object' && !Array.isArray(p.cambios) ? p.cambios : {};
+        const out = { ...p, cambios: acomodarCarpeta({ ...dentro, ...sueltas }) };
+        for (const k of Object.keys(sueltas)) delete out[k];
+        return out;
+    }
+
+    // "Crea el expediente y ponle la etiqueta X" a veces llega en dos partes:
+    // crear_expediente y un mover_a_carpeta para ese mismo expediente, que aún
+    // no existe y no se encontraría. Es una sola cosa: crearlo con su carpeta.
+    function juntarCreacionYCarpeta(entradas) {
+        const creaciones = entradas.filter(e => e.accion === 'crear_expediente');
+        if (!creaciones.length) return entradas;
+        const comparable = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, '').replace(/^0+(?=\d)/, '');
+        const esElMismo = (ref, valor) => {
+            const v = comparable(valor);
+            if (!v) return false;
+            if (ref === v) return true;
+            // "el expediente 123/2026" sí; "1123/2026" no.
+            return ref.endsWith(v) && !/[0-9a-z]/.test(ref.charAt(ref.length - v.length - 1));
+        };
+        const destinoDe = (q) => {
+            if (textoLimpio(q.paraTodosLosDe) || q.expedienteId != null) return null;
+            const ref = comparable(q.expedienteRef || q.expedienteTexto);
+            if (ref) return creaciones.find(c => esElMismo(ref, c.parametros.valor)) || null;
+            return creaciones.length === 1 ? creaciones[0] : null;
+        };
+        const out = [];
+        for (const e of entradas) {
+            const destino = e.accion === 'mover_a_carpeta' ? destinoDe(e.parametros) : null;
+            if (!destino) { out.push(e); continue; }
+            for (const k of CLAVES_CARPETA) {
+                if (e.parametros[k] !== undefined) destino.parametros[k] = e.parametros[k];
+            }
+        }
+        return out;
+    }
+
     // Las entradas de una lista de acciones, acomodadas; una "varias" dentro
     // de otra se aplana.
     function entradasDeLista(lista, profundidad = 0) {
@@ -941,7 +1039,7 @@
             if (!e) continue;
             if (!ACCIONES_CONOCIDAS.has(e.accion)) e.accion = accionInferida(e.accion, e.parametros, false) || e.accion;
             if (e.accion === 'varias' && profundidad < 3) out.push(...entradasDeLista(e.parametros.acciones, profundidad + 1));
-            else out.push(e);
+            else out.push({ ...e, parametros: acomodarParametros(e.accion, e.parametros) });
         }
         return out;
     }
@@ -989,13 +1087,29 @@
         }
 
         if (accion === 'varias') {
-            const entradas = entradasDeLista(parametros.acciones);
+            const entradas = juntarCreacionYCarpeta(entradasDeLista(parametros.acciones));
             parametros = { ...parametros, acciones: entradas };
-            if (entradas.length && entradas.every(x => ACCIONES_BUSQUEDA.has(x.accion))) {
+            if (entradas.length === 1 && entradas[0].accion === 'crear_expediente') {
+                // Crear el expediente con su etiqueta, que venía en dos partes.
+                accion = 'crear_expediente';
+                parametros = entradas[0].parametros;
+            } else if (entradas.length && entradas.every(x => ACCIONES_BUSQUEDA.has(x.accion))) {
                 // Solo búsquedas de estrados: eso es buscar_varios (o, si es
                 // una sola, esa búsqueda tal cual).
                 if (entradas.length === 1) { accion = entradas[0].accion; parametros = entradas[0].parametros; }
                 else { accion = 'buscar_varios'; parametros = { busquedas: entradas }; }
+            }
+        }
+
+        parametros = acomodarParametros(accion, parametros);
+        // Cambiarle a un expediente solo la etiqueta es mover_a_carpeta.
+        if (accion === 'editar_expediente') {
+            const cambios = parametros.cambios || {};
+            const claves = Object.keys(cambios).filter(k => cambios[k] !== undefined);
+            if (claves.length && claves.every(k => CLAVES_CARPETA.includes(k))) {
+                const { cambios: _cambios, ...resto } = parametros;
+                accion = 'mover_a_carpeta';
+                parametros = { ...resto, ...cambios };
             }
         }
 
@@ -1028,6 +1142,14 @@
         }
         if (accion === 'buscar_varios' && !(Array.isArray(p.busquedas) && p.busquedas.length) && !textoLimpio(p.paraTodosLosDe)) {
             return '"buscar_varios" llegó sin ninguna búsqueda en "busquedas"';
+        }
+        // El resumen promete una etiqueta que no viene en los parámetros: se
+        // crearía el expediente sin ella, que es justo lo que no pidió.
+        if (accion === 'crear_expediente' && !textoLimpio(p.carpeta) && (p.carpetaId == null || p.carpetaId === '')) {
+            const resumen = String(r.resumen || '');
+            if (/\b(etiqueta|carpeta)/i.test(resumen) && !/\bsin (la |su |ninguna )?(etiqueta|carpeta)/i.test(resumen)) {
+                return 'en el resumen dices que el expediente lleva etiqueta (carpeta), pero no la pusiste en "carpeta"';
+            }
         }
         return null;
     }
@@ -1450,6 +1572,13 @@
             return;
         }
 
+        // Crear o editar un expediente, o cambiarle la etiqueta: la carpeta se
+        // decide antes de confirmar, para enseñar cuál es o cómo se creará.
+        if (accion === 'crear_expediente' || accion === 'editar_expediente' || accion === 'mover_a_carpeta') {
+            await prepararConCarpeta(r);
+            return;
+        }
+
         // 3) Acción que modifica datos → confirmar
         if (ACCIONES_MUTANTES.has(accion)) {
             const conf = textoDeConfirmacion(accion, r.resumen, p);
@@ -1540,14 +1669,14 @@
                 case 'eliminar_evento':     mensajeFinal = plan ? await aplicarEliminacionEventos(plan) : await accEliminarEvento(p); break;
                 case 'varias':              mensajeFinal = plan ? await aplicarVarias(plan) : await accVarias(p); break;
                 case 'consultar_agenda':    mensajeFinal = await accConsultarAgenda(p); break;
-                case 'crear_expediente':    mensajeFinal = await accCrearExpediente(p); break;
-                case 'editar_expediente':   mensajeFinal = await accEditarExpediente(p); break;
+                case 'crear_expediente':    mensajeFinal = await accCrearExpediente(p, plan); break;
+                case 'editar_expediente':   mensajeFinal = await accEditarExpediente(p, plan); break;
                 case 'archivar_expediente': mensajeFinal = await accArchivarExpediente(p); break;
                 case 'crear_nota':          mensajeFinal = await accCrearNota(p); break;
                 case 'crear_pendiente':     mensajeFinal = await accCrearPendiente(p); break;
                 case 'completar_pendiente': mensajeFinal = await accCompletarPendiente(p); break;
                 case 'consultar_pendientes': mensajeFinal = await accConsultarPendientes(p); break;
-                case 'mover_a_carpeta':     mensajeFinal = await accMoverACarpeta(p); break;
+                case 'mover_a_carpeta':     mensajeFinal = await accMoverACarpeta(p, plan); break;
                 case 'abrir_expediente':    mensajeFinal = await accAbrirExpediente(p); break;
                 case 'deshacer':            mensajeFinal = await accDeshacer(); break;
                 case 'buscar_local':        mensajeFinal = await accBuscarLocal(p); break;
@@ -1596,6 +1725,195 @@
         cerrarIntercambio('Error: ' + e.message);
     }
 
+    // ==================== ETIQUETAS (CARPETAS) ====================
+    // La "etiqueta" de un expediente es su carpeta: el caso o cliente al que
+    // pertenece, con su color. El modelo la nombra como la dijo el usuario
+    // ("carpeta": "Zafiro") o con su id, y aquí se decide ANTES de confirmar si
+    // es una que ya existe —aunque se haya dicho a medias o con un desliz— o hay
+    // que crearla, y con qué color: uno que no esté tomado o, si ya no queda
+    // ninguno, el que lleva más tiempo sin usarse. Así la confirmación dice qué
+    // etiqueta se va a poner de verdad, y no lo que redactó el modelo.
+
+    // Dos etiquetas encajan igual, o no se sabe cómo se llama: se le pregunta
+    // al usuario sin hacer nada todavía.
+    function ErrorPreguntaCarpeta(mensaje) {
+        const e = new Error(mensaje);
+        e._esPregunta = true;
+        e._esAviso = true;
+        return e;
+    }
+
+    function idDeCarpeta(v) {
+        if (typeof v === 'number' && Number.isInteger(v)) return v;
+        if (typeof v === 'string' && /^\d+$/.test(v.trim())) return parseInt(v, 10);
+        return null;
+    }
+
+    async function todasLasCarpetas() {
+        if (typeof obtenerCarpetas !== 'function') return [];
+        return (await obtenerCarpetas().catch(() => [])) || [];
+    }
+
+    // Lo ya decidido en una misma orden: las carpetas por crear cuentan como
+    // tomadas para el color de la siguiente, y la misma carpeta nueva pedida
+    // para varios expedientes se crea una sola vez.
+    async function contextoDeCarpetas() {
+        return { carpetas: await todasLasCarpetas(), nuevas: new Map() };
+    }
+
+    /**
+     * Qué carpeta se pone, decidido contra las que hay. p trae lo que pidió el
+     * modelo, ya acomodado ("carpeta" con el nombre, "carpetaId",
+     * "carpetaNueva"). Devuelve
+     *   null                       no se pidió ninguna
+     *   { quitar: true }           dejarlo sin carpeta (si opciones.vaciaEsQuitar)
+     *   { id, nombre, archivada, exacta }                         una que ya existe
+     *   { nueva: true, nombre, color, nombreColor, repetido }     una por crear
+     * Lanza ErrorPreguntaCarpeta si no se puede decidir sin el usuario.
+     */
+    async function planCarpeta(p, opciones = {}, ctx = null) {
+        const nombre = textoLimpio(p && p.carpeta);
+        const id = idDeCarpeta(p && p.carpetaId);
+        if (!nombre && id == null) return opciones.vaciaEsQuitar ? { quitar: true } : null;
+
+        const contexto = ctx || await contextoDeCarpetas();
+        const existente = (c, exacta) => ({ id: c.id, nombre: c.nombre || String(c.id), archivada: !!c.archivada, exacta });
+
+        if (id != null) {
+            const porId = contexto.carpetas.find(c => c.id === id && !c._porCrear);
+            if (porId) {
+                // El id lo copió el modelo de la lista. Manda, salvo que el
+                // nombre que dijo el usuario sea claramente el de otra.
+                if (!nombre) return existente(porId, true);
+                const r = buscarCarpetaPorNombre(nombre, contexto.carpetas);
+                if (r.estado === 'unica' && r.carpeta !== porId && !r.carpeta._porCrear) return existente(r.carpeta, r.exacta);
+                return existente(porId, true);
+            }
+            if (!nombre) throw ErrorPreguntaCarpeta('no encontré esa carpeta; dime cómo se llama');
+        }
+
+        const clave = claveNombreCarpeta(nombre);
+        if (contexto.nuevas.has(clave)) return contexto.nuevas.get(clave);
+        const r = buscarCarpetaPorNombre(nombre, contexto.carpetas, { soloExacta: p.carpetaNueva === true });
+        if (r.estado === 'unica') return r.carpeta._porCrear || existente(r.carpeta, r.exacta);
+        if (r.estado === 'ambigua') {
+            const cuales = r.candidatas.slice(0, 4).map(c => `“${c.nombre}”`).join(', ');
+            throw ErrorPreguntaCarpeta(`“${nombre}” puede ser ${r.candidatas.length} etiquetas: ${cuales}. ¿Cuál le pongo? Si es otra, dime que la cree nueva`);
+        }
+
+        // No existe: se crea. Sin "la etiqueta", "la carpeta nueva"…, el
+        // nombre limpio también podría ser el de una que ya está.
+        const limpio = nombreParaCarpetaNueva(nombre);
+        if (!limpio) throw ErrorPreguntaCarpeta('¿cómo se llama la etiqueta que le pongo?');
+        const yaEsta = buscarCarpetaPorNombre(limpio, contexto.carpetas, { soloExacta: true });
+        if (yaEsta.estado === 'unica') return yaEsta.carpeta._porCrear || existente(yaEsta.carpeta, true);
+
+        const tono = colorParaCarpetaNueva(contexto.carpetas);
+        const plan = { nueva: true, nombre: limpio, color: tono.color, nombreColor: tono.nombre, repetido: tono.repetido };
+        contexto.nuevas.set(clave, plan);
+        contexto.nuevas.set(claveNombreCarpeta(limpio), plan);
+        // Para las que vengan después en la misma orden, ya está tomada.
+        contexto.carpetas.push({ nombre: limpio, color: tono.color, _porCrear: plan,
+            fechaCreacion: new Date(Date.now() + contexto.nuevas.size).toISOString() });
+        return plan;
+    }
+
+    // La carpeta, como se enseña en una confirmación.
+    function detalleDeCarpeta(plan) {
+        if (!plan) return 'Etiqueta: ninguna';
+        if (plan.quitar) return 'Etiqueta: se le quita la que tenga';
+        if (plan.nueva) {
+            return `Etiqueta nueva: 📁 ${plan.nombre}, en ${plan.nombreColor}` +
+                (plan.repetido ? ' (ya no quedaban colores libres: repite el que lleva más tiempo sin usarse)' : '');
+        }
+        return `Etiqueta: 📁 ${plan.nombre}` + (plan.archivada ? ' (está archivada)' : '');
+    }
+
+    // A dónde va el expediente, dicho en una frase: "la carpeta “García”".
+    function destinoDeCarpeta(plan) {
+        if (!plan || plan.quitar) return 'sin carpeta';
+        if (plan.nueva) return `la carpeta nueva “${plan.nombre}” (${plan.nombreColor})`;
+        return `la carpeta “${plan.nombre}”` + (plan.archivada ? ' (archivada)' : '');
+    }
+
+    function avisoCarpetasDeMas(p) {
+        const otras = p && Array.isArray(p.carpetasDeMas) ? p.carpetasDeMas : [];
+        if (!otras.length) return '';
+        return `Un expediente lleva una sola etiqueta: no se pone ${otras.map(n => `“${n}”`).join(', ')}`;
+    }
+
+    /**
+     * Hace lo decidido: devuelve { id, creada } (id null = sin carpeta). Antes
+     * de crear vuelve a mirar, porque la misma pudo aparecer entre la
+     * confirmación y ahora (el paso anterior de un lote, la sincronización), y
+     * otra con el mismo nombre acabaría fusionada con ella.
+     */
+    async function aplicarCarpeta(plan) {
+        if (!plan || plan.quitar) return { id: null, creada: false };
+        if (!plan.nueva) {
+            const c = typeof obtenerCarpeta === 'function' ? await obtenerCarpeta(plan.id).catch(() => null) : null;
+            if (!c) throw new Error(`la carpeta “${plan.nombre}” ya no existe`);
+            return { id: c.id, creada: false };
+        }
+        const clave = claveNombreCarpeta(plan.nombre);
+        const misma = (await todasLasCarpetas()).find(c => claveNombreCarpeta(c.nombre) === clave);
+        if (misma) return { id: misma.id, creada: false };
+        const id = await agregarCarpeta({ nombre: plan.nombre, color: plan.color, comentario: '' });
+        await refrescarCarpetasEnPantalla();
+        return { id, creada: true };
+    }
+
+    // El caché de carpetas de la pantalla no se entera solo: sin esto, el
+    // distintivo de una carpeta nueva no saldría hasta recargar.
+    async function refrescarCarpetasEnPantalla() {
+        if (typeof cargarCarpetasUI !== 'function') return;
+        try { await cargarCarpetasUI(); } catch (e) { console.warn('[VOZ] No se pudo refrescar la lista de carpetas:', e); }
+    }
+
+    // Lo que hizo una acción que además creó su carpeta se deshace junto.
+    function registrarConCarpeta(entrada, carpetaCreada) {
+        if (carpetaCreada == null) { registrarDeshacer(entrada); return; }
+        registrarDeshacer({ tipo: 'lote', etiqueta: entrada.etiqueta,
+            entradas: [{ tipo: 'carpeta_creada', id: carpetaCreada, etiqueta: 'carpeta nueva' }, entrada] });
+    }
+
+    // Deshacer la carpeta que creó el asistente, solo si quedó vacía: si ya
+    // tiene otros expedientes, borrarla les quitaría la etiqueta.
+    async function quitarCarpetaCreada(id) {
+        const activos = await obtenerExpedientes().catch(() => []);
+        const archivados = typeof obtenerExpedientesArchivados === 'function'
+            ? await obtenerExpedientesArchivados().catch(() => []) : [];
+        if (activos.concat(archivados).some(e => e.carpetaId === id)) return;
+        if (typeof eliminarCarpeta === 'function') await eliminarCarpeta(id, false);
+        await refrescarCarpetasEnPantalla();
+    }
+
+    // Crear o editar un expediente, o cambiarle la carpeta: la carpeta se
+    // decide antes de confirmar, para enseñar cuál es o con qué color nace.
+    // Lo que no se pueda decidir solo se pregunta y la orden sigue en pie.
+    async function prepararConCarpeta(r) {
+        const accion = r.accion;
+        const p = r.parametros || {};
+        const pedido = accion === 'editar_expediente' ? (p.cambios || {}) : p;
+        let carpeta;
+        try {
+            carpeta = await planCarpeta(pedido, { vaciaEsQuitar: accion === 'mover_a_carpeta' });
+        } catch (e) {
+            if (!e._esPregunta) { informarFallo(e); return; }
+            const pregunta = e.message.charAt(0).toUpperCase() + e.message.slice(1) + (/[?.]$/.test(e.message) ? '' : '.');
+            estado = Estado.ESPERANDO_DATO;
+            agregarMensaje('asistente', '❓ ' + esc(pregunta));
+            // El modelo también la ve: con la respuesta rehace la orden entera.
+            const ultimo = conversacion[conversacion.length - 1];
+            if (ultimo && ultimo.role === 'assistant') ultimo.content += '\nNo se ejecutó nada. La app preguntó: ' + pregunta;
+            hablar(pregunta, seguirEscuchando);
+            return;
+        }
+        const plan = { carpeta };
+        const conf = textoDeConfirmacion(accion, r.resumen, p, plan);
+        pedirConfirmacion({ ...r, _plan: plan }, conf.resumen, conf.detalles);
+    }
+
     // ==================== TEXTO DE LA CONFIRMACIÓN ====================
     // El "resumen" lo redacta el modelo, y al modelo le llega lo que el usuario
     // dicte o pegue. Un texto pegado con instrucciones escondidas podía hacer
@@ -1603,30 +1921,44 @@
     // reescribir un expediente, y el usuario confirmaba sin saberlo. Por eso
     // lo que se enseña empieza siempre por la acción real, con un nombre que
     // pone la app, y los cambios a un expediente salen de los parámetros que
-    // se van a aplicar, no del texto del modelo.
+    // se van a aplicar, no del texto del modelo. La etiqueta (carpeta), igual:
+    // la que se decidió, aunque el resumen diga otra cosa.
     const ETIQUETAS_CONFIRMACION = {
         crear_evento: 'Agendar un evento',
         crear_expediente: 'Crear un expediente',
         editar_expediente: 'Modificar un expediente',
         archivar_expediente: 'Archivar un expediente',
         crear_nota: 'Crear una nota',
-        mover_a_carpeta: 'Mover un expediente de carpeta',
+        mover_a_carpeta: 'Cambiar la etiqueta (carpeta) de un expediente',
         crear_pendiente: 'Crear un pendiente',
         completar_pendiente: 'Marcar un pendiente como terminado'
     };
 
-    function textoDeConfirmacion(accion, resumenModelo, p) {
+    // plan: lo ya decidido antes de confirmar ({ carpeta }).
+    function textoDeConfirmacion(accion, resumenModelo, p, plan) {
         const etiqueta = ETIQUETAS_CONFIRMACION[accion] || ('Ejecutar: ' + accion);
         const resumen = String(resumenModelo || '').trim();
         const detalles = [];
         const c = p && p.cambios;
+        const carpeta = plan ? plan.carpeta : undefined;
         if (accion === 'editar_expediente' && c && typeof c === 'object') {
             Object.keys(c).forEach(k => {
                 const v = c[k];
+                if (CLAVES_CARPETA.includes(k)) return;
                 if (v === null || v === undefined || typeof v === 'object') return;
                 detalles.push(k + ' → ' + (String(v) === '' ? '(vacío)' : String(v).slice(0, 120)));
             });
+            if (carpeta) detalles.push(detalleDeCarpeta(carpeta));
         }
+        if (accion === 'crear_expediente' && p) {
+            if (textoLimpio(p.cliente)) detalles.push('Cliente: ' + textoLimpio(p.cliente).slice(0, 120));
+            if (textoLimpio(p.responsable)) detalles.push('Responsable: ' + textoLimpio(p.responsable).slice(0, 80));
+            // Siempre, también "ninguna": así se ve si faltó la que se pidió.
+            if (carpeta !== undefined) detalles.push(detalleDeCarpeta(carpeta));
+        }
+        if (accion === 'mover_a_carpeta' && carpeta !== undefined) detalles.push(detalleDeCarpeta(carpeta));
+        const deMas = avisoCarpetasDeMas(accion === 'editar_expediente' ? c : p);
+        if (deMas) detalles.push('⚠️ ' + deMas);
         return { resumen: resumen ? etiqueta + ': ' + resumen : etiqueta, detalles };
     }
 
@@ -2118,7 +2450,13 @@
         return resolverJuzgadoTSJ(nombre);
     }
 
-    async function accCrearExpediente(p) {
+    // plan: lo decidido antes de confirmar ({ carpeta }); sin él (al reanudar
+    // tras elegir un expediente, o desde VOZ.ejecutar) se decide aquí.
+    async function carpetaDelPlan(plan, p, opciones) {
+        return plan && plan.carpeta !== undefined ? plan.carpeta : planCarpeta(p || {}, opciones);
+    }
+
+    async function accCrearExpediente(p, plan) {
         if (!p.valor) throw new Error('Falta el número o nombre del expediente');
         const institucion = ['TSJ', 'PJF', 'OTRO'].includes(p.institucion) ? p.institucion : 'TSJ';
 
@@ -2150,12 +2488,28 @@
         const expediente = { juzgado, institucion, comentario: p.comentario || undefined };
         if (datosPJF.pjfOrgId) expediente.pjfOrgId = datosPJF.pjfOrgId;
         if (datosPJF.pjfTipoAsunto) expediente.pjfTipoAsunto = datosPJF.pjfTipoAsunto;
-        if (p.carpetaId != null) expediente.carpetaId = parseInt(p.carpetaId);
+        // Lo mismo que el formulario: cliente, responsable y, fuera del PJF
+        // (que tiene su catálogo), el tipo de asunto en texto libre.
+        if (textoLimpio(p.cliente)) expediente.cliente = textoLimpio(p.cliente).slice(0, 120);
+        if (textoLimpio(p.responsable)) expediente.abogado = textoLimpio(p.responsable).slice(0, 80);
+        if (institucion !== 'PJF' && textoLimpio(p.tipoAsunto)) expediente.tipo = textoLimpio(p.tipoAsunto).slice(0, 120);
         if (p.tipoRegistro === 'nombre') expediente.nombre = p.valor;
         else expediente.numero = p.valor;
 
-        const nuevoId = await crearExpedienteCore(expediente);
-        registrarDeshacer({ tipo: 'expediente_creado', id: nuevoId, etiqueta: `expediente ${p.valor}` });
+        const carpetaPlan = await carpetaDelPlan(plan, p);
+        const carpeta = await aplicarCarpeta(carpetaPlan);
+        if (carpeta.id != null) expediente.carpetaId = carpeta.id;
+
+        let nuevoId;
+        try {
+            nuevoId = await crearExpedienteCore(expediente);
+        } catch (e) {
+            // Sin expediente, la carpeta que se acaba de crear sobra.
+            if (carpeta.creada) await quitarCarpetaCreada(carpeta.id).catch(() => {});
+            throw e;
+        }
+        registrarConCarpeta({ tipo: 'expediente_creado', id: nuevoId, etiqueta: `expediente ${p.valor}` },
+            carpeta.creada ? carpeta.id : null);
         toast('Expediente agregado', 'success');
         // El tipo de asunto se dice: si se dedujo mal, así se nota ahora y no
         // cuando la consulta del portal salga vacía.
@@ -2163,11 +2517,14 @@
             ? tiposAsuntoDeOrgano(organismoPJFPorId(expediente.pjfOrgId))
                 .find(t => String(t.id) === expediente.pjfTipoAsunto)
             : null;
+        const conEtiqueta = !carpetaPlan ? '' : carpetaPlan.nueva
+            ? `, con la etiqueta nueva “${carpetaPlan.nombre}” (${carpetaPlan.nombreColor})`
+            : `, con la etiqueta “${carpetaPlan.nombre}”`;
         return `Expediente ${p.valor} (${institucion}) agregado en ${juzgado}` +
-            (tipoPJF ? ` como ${tipoPJF.nombre}.` : '.');
+            (tipoPJF ? ` como ${tipoPJF.nombre}` : '') + conEtiqueta + '.';
     }
 
-    async function accEditarExpediente(p) {
+    async function accEditarExpediente(p, plan) {
         const expRef = await resolverExpedienteDeParametros(p, 'editar_expediente', { obligatorio: true });
         const id = expRef ? expRef.id : parseInt(p.expedienteId);
         if (!id) throw new Error('No identifiqué qué expediente editar');
@@ -2179,7 +2536,12 @@
         if (c.numero) cambios.numero = c.numero;
         if (c.nombre) cambios.nombre = c.nombre;
         if (c.comentario != null) cambios.comentario = c.comentario;
+        if (c.cliente != null) cambios.cliente = textoLimpio(c.cliente).slice(0, 120) || undefined;
+        if (c.responsable != null) cambios.abogado = textoLimpio(c.responsable).slice(0, 80) || undefined;
         if (c.institucion && ['TSJ', 'PJF', 'OTRO'].includes(c.institucion)) cambios.institucion = c.institucion;
+        if (c.tipoAsunto != null && (cambios.institucion || exp.institucion || 'TSJ') !== 'PJF') {
+            cambios.tipo = textoLimpio(c.tipoAsunto).slice(0, 120) || undefined;
+        }
         if (c.juzgado) {
             const institucion = cambios.institucion || exp.institucion || 'TSJ';
             if (institucion === 'TSJ') {
@@ -2207,16 +2569,21 @@
             cambios.pjfOrgId = datos.pjfOrgId || '';
             cambios.pjfTipoAsunto = datos.pjfTipoAsunto || '';
         }
-        if (!Object.keys(cambios).length) throw new Error('No hay cambios que aplicar');
+        // La etiqueta (carpeta), si también la cambia.
+        const carpetaPlan = await carpetaDelPlan(plan, c);
+        if (!Object.keys(cambios).length && !carpetaPlan) throw new Error('No hay cambios que aplicar');
+        const carpeta = await aplicarCarpeta(carpetaPlan);
+        if (carpetaPlan) cambios.carpetaId = carpeta.id;
 
         // Valores previos de los campos que cambian, para poder deshacer
         const antes = {};
         for (const k of Object.keys(cambios)) antes[k] = exp[k];
 
         await actualizarExpedienteCore(id, cambios);
-        registrarDeshacer({ tipo: 'expediente_editado', id, antes, etiqueta: `edición del expediente ${exp.numero || exp.nombre}` });
+        registrarConCarpeta({ tipo: 'expediente_editado', id, antes, etiqueta: `edición del expediente ${exp.numero || exp.nombre}` },
+            carpeta.creada ? carpeta.id : null);
         toast('Expediente actualizado', 'success');
-        return `Expediente ${exp.numero || exp.nombre} actualizado.`;
+        return `Expediente ${exp.numero || exp.nombre} actualizado` + (carpetaPlan ? `: queda en ${destinoDeCarpeta(carpetaPlan)}.` : '.');
     }
 
     async function accArchivarExpediente(p) {
@@ -2229,24 +2596,21 @@
         return `Expediente ${exp.numero || exp.nombre} archivado (${p.motivo || 'concluido'}).`;
     }
 
-    async function accMoverACarpeta(p) {
+    // Ponerle, cambiarle o quitarle la etiqueta (carpeta) a un expediente.
+    async function accMoverACarpeta(p, plan) {
         const expMover = await resolverExpedienteDeParametros(p, 'mover_a_carpeta', { obligatorio: true });
         const id = expMover ? expMover.id : parseInt(p.expedienteId);
-        const carpetaId = p.carpetaId != null ? parseInt(p.carpetaId) : null;
         if (!id) throw new Error('No identifiqué qué expediente mover');
         const exp = await obtenerExpediente(id);
         if (!exp) throw new Error('Expediente no encontrado');
-        let nombreCarpeta = 'sin carpeta';
-        if (carpetaId != null) {
-            const carpeta = await obtenerCarpeta(carpetaId).catch(() => null);
-            if (!carpeta) throw new Error('No encontré esa carpeta');
-            nombreCarpeta = 'la carpeta "' + (carpeta.nombre || carpetaId) + '"';
-        }
+        const carpetaPlan = await carpetaDelPlan(plan, p, { vaciaEsQuitar: true });
+        const carpeta = await aplicarCarpeta(carpetaPlan);
         const antes = { carpetaId: exp.carpetaId !== undefined ? exp.carpetaId : null };
-        await actualizarExpedienteCore(id, { carpetaId });
-        registrarDeshacer({ tipo: 'expediente_editado', id, antes, etiqueta: `mover ${exp.numero || exp.nombre} de carpeta` });
+        await actualizarExpedienteCore(id, { carpetaId: carpeta.id });
+        registrarConCarpeta({ tipo: 'expediente_editado', id, antes, etiqueta: `mover ${exp.numero || exp.nombre} de carpeta` },
+            carpeta.creada ? carpeta.id : null);
         toast('Expediente movido', 'success');
-        return `Expediente ${exp.numero || exp.nombre} movido a ${nombreCarpeta}.`;
+        return `Expediente ${exp.numero || exp.nombre} movido a ${destinoDeCarpeta(carpetaPlan)}.`;
     }
 
     async function accCrearNota(p) {
@@ -2587,9 +2951,10 @@
         return { problema: `“${ref}” coincide con ${r.candidatos.length} expedientes (${r.candidatos.slice(0, 4).map(c => etiquetaExpediente(c.expediente)).join('; ')}); ¿cuál?` };
     }
 
-    // Valida una entrada y devuelve lo que se va a hacer, dicho en una línea.
-    // Lanza Error con el motivo si no se puede.
-    async function validarEntradaLote(accion, p, exp) {
+    // Valida una entrada y devuelve lo que se va a hacer, dicho en una línea, y
+    // lo ya decidido para hacerlo (plan). Lanza Error con el motivo si no se
+    // puede. ctx: lo que comparten las entradas de la orden (las carpetas).
+    async function validarEntradaLote(accion, p, exp, ctx) {
         const donde = exp ? etiquetaExpediente(exp) : 'sin expediente';
         switch (accion) {
             case 'crear_evento': {
@@ -2618,13 +2983,12 @@
                 return { detalle: `Nota “${p.titulo}” — ${donde}`, clave: [p.titulo, p.contenido] };
             }
             case 'mover_a_carpeta': {
-                let destino = 'sin carpeta';
-                if (p.carpetaId != null && p.carpetaId !== '') {
-                    const carpeta = await obtenerCarpeta(parseInt(p.carpetaId)).catch(() => null);
-                    if (!carpeta) throw new Error('no encontré esa carpeta');
-                    destino = `la carpeta “${carpeta.nombre || p.carpetaId}”`;
-                }
-                return { detalle: `${donde} → ${destino}`, clave: [p.carpetaId] };
+                // La misma carpeta nueva para varios se crea una vez, y dos
+                // nuevas distintas no salen del mismo color.
+                if (!ctx.carpetas) Object.assign(ctx, await contextoDeCarpetas());
+                const carpeta = await planCarpeta(p, { vaciaEsQuitar: true }, ctx);
+                const clave = carpeta.quitar ? null : carpeta.nueva ? claveNombreCarpeta(carpeta.nombre) : carpeta.id;
+                return { detalle: `${donde} → ${destinoDeCarpeta(carpeta)}`, clave: [clave], plan: { carpeta } };
             }
             case 'archivar_expediente': {
                 const motivo = p.motivo || 'concluido';
@@ -2717,13 +3081,14 @@
         // Cada una se valida con su expediente ya identificado; lo repetido se junta.
         const vistos = new Set();
         const items = [];
+        const ctx = {};
         for (const c of candidatas) {
             try {
-                const v = await validarEntradaLote(c.accion, c.parametros, c.exp);
+                const v = await validarEntradaLote(c.accion, c.parametros, c.exp, ctx);
                 const clave = JSON.stringify([c.accion, c.exp ? c.exp.id : null, v.clave]);
                 if (vistos.has(clave)) continue;
                 vistos.add(clave);
-                items.push({ accion: c.accion, parametros: c.parametros, detalle: v.detalle });
+                items.push({ accion: c.accion, parametros: c.parametros, detalle: v.detalle, plan: v.plan });
             } catch (e) {
                 problemas.push(`${c.exp ? etiquetaExpediente(c.exp) + ': ' : ''}${e.message}`);
             }
@@ -2779,7 +3144,7 @@
             await enLote(async () => {
                 for (const it of plan.items) {
                     try {
-                        await ejecutorDeLote(it.accion)(it.parametros);
+                        await ejecutorDeLote(it.accion)(it.parametros, it.plan);
                         hechos[it.accion] = (hechos[it.accion] || 0) + 1;
                     } catch (e) {
                         fallos.push(`${it.detalle}: ${e.message}`);
@@ -4212,7 +4577,7 @@ CATÁLOGO DE EXPEDIENTES DEL USUARIO (${catalogo.length} de ${totalExpedientes};
 ${JSON.stringify(catalogo)}
 ${totalExpedientes > catalogo.length ? `ATENCIÓN: hay ${totalExpedientes - catalogo.length} expedientes MÁS que no caben aquí. Si el usuario menciona uno que no está en la lista, NO digas que no existe: usa expedienteRef.` : ''}
 
-CARPETAS DEL USUARIO (agrupan expedientes por caso):
+CARPETAS DEL USUARIO (son las ETIQUETAS de los expedientes: agrupan los de un mismo caso o cliente y se ven como una etiqueta de color):
 ${JSON.stringify(carpetas)}
 
 EVENTOS DEL CALENDARIO (${agenda.lista.length} de ${agenda.total}; "fecha" y "hora" YA están en hora local de Cancún; hora null = todo el día):
@@ -4266,11 +4631,19 @@ ACCIONES DISPONIBLES y sus parámetros:
    - Ejemplo: "a la audiencia del viernes agrégale que hay que llevar testigos" → cambios:{agregarDescripcion:"Llevar testigos"}.
 3. "eliminar_evento": {eventos:[{eventoId:número o null, buscar:{texto, fecha, hora, expediente, tipo} o null}]} — una entrada por evento a borrar; se identifican igual que en editar_evento.
 4. "consultar_agenda": {fechaInicio:"YYYY-MM-DD", fechaFin:"YYYY-MM-DD"} — para "¿qué tengo esta semana?", "audiencias de mañana", etc.
-5. "crear_expediente": {tipoRegistro:"numero"|"nombre", valor, institucion:"TSJ"|"PJF"|"OTRO", juzgado, tipoAsunto:texto o null, comentario, carpetaId:número o null}
+5. "crear_expediente": {tipoRegistro:"numero"|"nombre", valor, institucion:"TSJ"|"PJF"|"OTRO", juzgado, tipoAsunto:texto o null, comentario, cliente:texto o null, responsable:texto o null, carpeta:texto o null, carpetaNueva:true|false}
    - Para TSJ el juzgado es OBLIGATORIO y debe ser un nombre EXACTO de la lista de juzgados. Si el usuario no lo dice o no coincide, pregunta.
    - Para PJF pasa el órgano TAL CUAL lo diga en "juzgado" ("juzgado segundo de distrito en quintana roo", "primer colegiado del 27 circuito") y, si lo menciona, el tipo de asunto en "tipoAsunto" ("amparo indirecto", "amparo directo", "queja"). La app saca del catálogo oficial el órgano y el tipo de asunto: nunca le pidas al usuario un ID.
-6. "editar_expediente": {expedienteId:número o null, expedienteRef:texto o null, cambios:{numero?, nombre?, juzgado?, comentario?, institucion?}}
+   - cliente: a quién representa ("para el cliente Juan Pérez", "es de mi cliente Constructora Sol"). responsable: el abogado a cargo, si lo dice. En TSJ y OTRO, "tipoAsunto" es el tipo de juicio en texto libre ("divorcio", "ejecutivo mercantil").
+   - ETIQUETA = CARPETA. Si pide etiquetarlo ("ponle la etiqueta de Zafiro", "etiquétalo como AHO", "agrégale la etiqueta, es el asunto de Zafiro", "va en la carpeta García"), pon en "carpeta" el nombre de la etiqueta:
+     · si es una de CARPETAS, su nombre EXACTO de la lista, aunque el usuario la nombre a medias, con otras palabras o con un desliz ("es el asunto de zafiro" y en CARPETAS está "Zafiro vs Constructora Sol" → carpeta:"Zafiro vs Constructora Sol");
+     · si no existe, el nombre que dijo, SIN "etiqueta", "carpeta" ni "asunto de" ("ponle la etiqueta Grupo Sol" → carpeta:"Grupo Sol"): la app la crea con un color que no esté tomado. carpetaNueva:true solo si dice expresamente que es una etiqueta NUEVA.
+     · Nunca preguntes el color ni pidas que la cree antes: la app lo hace. Si no pide etiqueta, carpeta:null.
+     · Crear el expediente con su etiqueta es UNA sola acción crear_expediente (con "carpeta"), no "varias" ni un mover_a_carpeta aparte.
+   - Ejemplo: "crea el expediente 345/2026 del primero civil de Cancún para el cliente Juan Pérez y ponle la etiqueta, es el asunto de Zafiro" → crear_expediente {tipoRegistro:"numero", valor:"345/2026", institucion:"TSJ", juzgado:"<nombre exacto del juzgado>", cliente:"Juan Pérez", carpeta:"<nombre exacto de la carpeta de Zafiro en CARPETAS, o "Zafiro" si no hay>"}.
+6. "editar_expediente": {expedienteId:número o null, expedienteRef:texto o null, cambios:{numero?, nombre?, juzgado?, comentario?, institucion?, cliente?, responsable?, tipoAsunto?}}
    - Resuelve el expediente contra el catálogo (por número tipo 123/2025 o por nombre de las partes). Si hay ambigüedad, pregunta.
+   - Para ponerle, cambiarle o quitarle la etiqueta usa mover_a_carpeta.
 7. "archivar_expediente": {expedienteId:número o null, expedienteRef:texto o null, motivo:"concluido"|"suspendido"|"otro"}
 8. "crear_nota": {titulo, contenido, expedienteId:número o null, expedienteRef:texto o null, expedienteTexto o null}
 8b. "crear_pendiente": {titulo, descripcion o "", expedienteId:número o null, expedienteRef:texto o null, expedienteTexto o null, prioridad:"alta"|"media"|"baja" o "", fecha:"YYYY-MM-DD" o null, hora:"HH:MM" o null}
@@ -4280,7 +4653,7 @@ ACCIONES DISPONIBLES y sus parámetros:
 8d. "consultar_pendientes": {expedienteId:número o null, expedienteRef:texto o null, paraTodosLosDe:texto o null, prioridad:"alta"|"media"|"baja" o null, periodo:"vencidos"|"hoy"|"semana"|"mes" o null} — RESUMEN de los pendientes por hacer: cuántos hay vencidos, para hoy, para la semana y sin fecha, y lo más urgente de cada grupo con su expediente.
     - Para "dame un resumen de mis pendientes", "¿qué tengo pendiente?", "qué me falta del 123/2025", "¿qué se me vence esta semana?" (periodo "semana"), "¿qué tengo vencido?" ("vencidos"), "para hoy" ("hoy"; incluye lo vencido), "mis pendientes urgentes" (prioridad "alta"), "los pendientes de AHO" (paraTodosLosDe:"AHO", como en "varias").
     - Todo es opcional: sin filtros, el resumen de todos. Tú no ves los pendientes; la app los reúne todos. NUNCA digas que no puedes resumir o consultar los pendientes.
-9. "mover_a_carpeta": {expedienteId:número o null, expedienteRef:texto o null, carpetaId:número o null} — asigna un expediente a una carpeta de la lista CARPETAS (null = quitarlo de su carpeta). Si la carpeta mencionada no existe, pregunta.
+9. "mover_a_carpeta": {expedienteId:número o null, expedienteRef:texto o null, carpeta:texto o null, carpetaNueva:true|false} — le pone o le cambia la ETIQUETA (carpeta) a un expediente que YA existe ("ponle la etiqueta Zafiro al 123/2025", "etiqueta el 45/2026 como AHO", "mete el 88/2024 a la carpeta García"). "carpeta" se llena igual que en crear_expediente: el nombre EXACTO de CARPETAS si ya existe; si no, el nombre que dijo y la app la crea con un color libre (no preguntes). Para quitarle la etiqueta: carpeta:null.
 10. "abrir_expediente": {expedienteId:número o null, expedienteRef:texto o null} — navega hasta el expediente y lo resalta ("abre el expediente 123/2025", "muéstrame el caso de Juan Pérez", "ábreme el 123").
 11. "deshacer": {} — revierte la última acción hecha por el asistente ("deshaz lo último", "revierte eso").
 12. "buscar_local": {consulta} — buscar en el catálogo local del usuario ("busca mis expedientes de divorcio", "¿tengo algo de Juan Pérez?", "qué tengo del 123"). Pasa la consulta TAL CUAL la dijo; la app la interpreta y ordena por relevancia.
@@ -4351,7 +4724,7 @@ CÓMO DECIDIR ENTRE ESTRADOS DEL TSJ Y DEL PJF (importante):
     - Ve pidiendo lo que falte de UNO EN UNO (faltan_datos=true y una sola "pregunta"), conservando en "parametros" todo lo reunido, hasta tener los obligatorios. Si en una sola frase da varios datos, tómalos todos.
     - Si pide ajustar el último cálculo ("¿y si fueron 6 meses de juicio?", "ahora con 20 días por año", "¿y si renunciara?"), parte de ÚLTIMO CÁLCULO LABORAL y cambia solo lo que dice.
     - Si menciona un expediente, pon su id o expedienteRef: sirve para guardar el cálculo como nota del expediente.
-18. "varias": {acciones:[{accion, parametros}]} — LO MISMO para VARIOS expedientes, o varias cosas distintas en una sola orden. Dentro de "acciones" solo caben: crear_evento, crear_pendiente, crear_nota, mover_a_carpeta, archivar_expediente, cada una con los parámetros que tendría sola.
+18. "varias": {acciones:[{accion, parametros}]} — LO MISMO para VARIOS expedientes, o varias cosas distintas en una sola orden. Dentro de "acciones" solo caben: crear_evento, crear_pendiente, crear_nota, mover_a_carpeta, archivar_expediente, cada una con los parámetros que tendría sola ("ponle la etiqueta Zafiro al 123/2025 y al 45/2026" → dos mover_a_carpeta con carpeta:"Zafiro").
     - NUNCA digas que no puedes hacer algo para varios expedientes a la vez, ni pidas que lo repita uno por uno: usa "varias". La app te lo prepara completo y le enseña la lista al usuario antes de guardar nada.
     - Expedientes CONCRETOS (los nombra, o los identificas con claridad en el catálogo): una entrada por expediente, cada una con su expedienteId (o expedienteRef si no lo ves en el catálogo).
       · "ponme un recordatorio el jueves de enviar el escrito en el 123/2025 y en el 45/2026" → acciones:[{accion:"crear_pendiente", parametros:{titulo:"Enviar el escrito", fecha:"<fecha del jueves>", expedienteId:12}}, {accion:"crear_pendiente", parametros:{titulo:"Enviar el escrito", fecha:"<fecha del jueves>", expedienteId:15}}].

@@ -164,7 +164,7 @@ function extraerDeclaracion(fuente, nombre, archivo) {
 const NECESARIO_DE_APP = [
     '_carpetasCache', '_carpetasPorId', 'pendientesCache', 'expedientesCachePendientes',
     'comboExpedienteOpciones', 'refrescarCarpetasCache', 'obtenerCarpetasDeCache', 'carpetaDeCache',
-    '_claveNombreCarpetaLocal', 'colorCarpeta',
+    '_claveNombreCarpetaLocal', 'colorCarpeta', '_colorSugeridoCarpeta',
     '_normalizarBusqueda', 'textoBuscableExpediente',
     '_expedienteDePendiente', '_nombreExpedientePendiente',
     '_carpetaDePendiente', 'pendienteExigeCarpeta', 'pendienteSinCarpeta', '_chipCarpetaPendienteHTML',

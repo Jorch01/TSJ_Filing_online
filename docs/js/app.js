@@ -1294,6 +1294,15 @@ function colorCarpeta(carpeta) {
     return '#6c757d';
 }
 
+// Color que se propone para una carpeta nueva: uno que no esté tomado por
+// otra activa o, si ya lo están todos, el que lleva más tiempo sin usarse
+// (colorParaCarpetaNueva, en acciones-core.js). Así se reparte igual al
+// crearla a mano que cuando la crea el asistente.
+function _colorSugeridoCarpeta(carpetas) {
+    if (typeof colorParaCarpetaNueva !== 'function') return '#3b82f6';
+    return colorParaCarpetaNueva(carpetas || obtenerCarpetasDeCache()).color;
+}
+
 // Refrescar todos los selects/filtros/forms que muestran carpetas. Llamar tras
 // crear, editar o eliminar carpetas.
 async function cargarCarpetasUI() {
@@ -1383,7 +1392,7 @@ async function abrirGestionCarpetas() {
                     </div>
                     <div>
                         <label for="nueva-carpeta-color" style="display:block; font-size:0.85rem; color:#555;">Color</label>
-                        <input type="color" id="nueva-carpeta-color" value="#3b82f6" style="width:48px; height:38px; border:1px solid #ccc; border-radius:4px; padding:2px; cursor:pointer;">
+                        <input type="color" id="nueva-carpeta-color" value="${_colorSugeridoCarpeta(carpetas)}" style="width:48px; height:38px; border:1px solid #ccc; border-radius:4px; padding:2px; cursor:pointer;">
                     </div>
                     <button class="btn btn-primary" onclick="crearCarpetaDesdeModal()">➕ Crear</button>
                 </div>
@@ -3477,7 +3486,7 @@ function _camposCarpetaHTML(idSelect, carpetaActual) {
             <div style="display:flex; gap:0.5rem; align-items:center;">
                 <input type="text" id="${idNueva}" class="form-control" style="flex:1;"
                        placeholder="Nombre de la carpeta. Ej. Caso Pérez vs IMSS">
-                <input type="color" id="${idColor}" value="#3b82f6" title="Color de la carpeta"
+                <input type="color" id="${idColor}" value="${_colorSugeridoCarpeta()}" title="Color de la carpeta"
                        style="width:48px; height:38px; border:1px solid #ccc; border-radius:4px; padding:2px; cursor:pointer;">
             </div>
         </div>`;
@@ -6457,12 +6466,17 @@ async function _resolverCarpetasDeImportacion(nombres) {
 
     const existentes = await obtenerCarpetas();
     existentes.forEach(c => mapa.set(_claveNombreCarpetaLocal(c.nombre), c.id));
+    // Cada carpeta nueva con un color que no esté tomado, contando las que
+    // se van creando en esta misma importación.
+    const conocidas = existentes.slice();
 
     for (const nombre of nombres) {
         const clave = _claveNombreCarpetaLocal(nombre);
         if (mapa.has(clave)) continue;
         try {
-            const id = await agregarCarpeta({ nombre, color: '#3b82f6', comentario: '' });
+            const color = _colorSugeridoCarpeta(conocidas);
+            const id = await agregarCarpeta({ nombre, color, comentario: '' });
+            conocidas.push({ id, nombre, color, fechaCreacion: new Date().toISOString() });
             mapa.set(clave, id);
             creadas++;
         } catch (e) {

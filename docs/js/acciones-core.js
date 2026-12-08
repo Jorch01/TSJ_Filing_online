@@ -799,3 +799,244 @@ function etiquetaExpediente(exp) {
         .filter(Boolean).join(' · ');
     return detalle ? `${principal} (${detalle})` : principal;
 }
+
+// ==================== CARPETAS: NOMBRE Y COLOR ====================
+// La carpeta es la etiqueta de color con la que se agrupa un caso. Cuando no
+// la elige nadie a mano —la pide el asistente, la trae una importación—, hay
+// que saber dos cosas: cuál de las que ya existen es la que se nombró ("la
+// del asunto de Zafiro") y, si hay que crearla, qué color darle para que no
+// se confunda con las demás.
+
+// Once tonos bien distintos entre sí, que se leen como texto sobre blanco (el
+// distintivo de la carpeta escribe su nombre con ese color). Van en el orden
+// en que se reparten, para que dos seguidos contrasten.
+const PALETA_CARPETAS = [
+    { color: '#2f67e2', nombre: 'azul' },
+    { color: '#cb2b29', nombre: 'rojo' },
+    { color: '#0a883f', nombre: 'verde' },
+    { color: '#b15307', nombre: 'naranja' },
+    { color: '#894ace', nombre: 'morado' },
+    { color: '#0a8379', nombre: 'turquesa' },
+    { color: '#c32971', nombre: 'rosa' },
+    { color: '#926a08', nombre: 'mostaza' },
+    { color: '#0a7baa', nombre: 'azul cielo' },
+    { color: '#607e08', nombre: 'verde limón' },
+    { color: '#ac38a6', nombre: 'fucsia' }
+];
+
+// Por debajo de esta intensidad un color se ve gris: no tiene tono.
+const _CORE_CROMA_GRIS = 0.04;
+// Un color ocupa el tono de la paleta al que más se parece, si se le parece
+// de verdad, y cualquier otro del que esté así de cerca (uno que queda a
+// medio camino entre dos se confunde con los dos).
+const _CORE_TONO_MISMO = 0.35;
+const _CORE_TONO_PARECIDO = 0.2;
+
+// Claridad (L), intensidad (C) y matiz (h, en grados) de un color #RRGGBB en
+// OKLCH, un espacio donde las diferencias se parecen a las que ve el ojo.
+// null si no es un color así escrito.
+function _coreTonoDeColor(hex) {
+    if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex)) return null;
+    const n = parseInt(hex.slice(1), 16);
+    const lineal = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    const r = lineal((n >> 16) & 255), g = lineal((n >> 8) & 255), b = lineal(n & 255);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    const B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    return { L, C: Math.hypot(A, B), h: (Math.atan2(B, A) * 180 / Math.PI + 360) % 360 };
+}
+
+/**
+ * Qué tan distintos se ven dos colores como tono. Manda el matiz; la claridad
+ * y la intensidad pesan poco, porque un azul claro y uno marino son "azul"
+ * para quien busca su etiqueta. Los grises solo se parecen entre sí.
+ * Infinity si alguno no es un color.
+ */
+function distanciaDeTonos(hexA, hexB) {
+    const a = _coreTonoDeColor(hexA);
+    const b = _coreTonoDeColor(hexB);
+    if (!a || !b) return Infinity;
+    const grisA = a.C < _CORE_CROMA_GRIS;
+    const grisB = b.C < _CORE_CROMA_GRIS;
+    if (grisA || grisB) return grisA && grisB ? Math.abs(a.L - b.L) * 0.5 : 1;
+    let dh = Math.abs(a.h - b.h);
+    if (dh > 180) dh = 360 - dh;
+    return Math.hypot(dh / 60, 0.3 * (a.L - b.L), 0.5 * (a.C - b.C));
+}
+
+// Las posiciones de la paleta cuyo tono ya ocupa un color.
+function _coreTonosOcupados(hex) {
+    const distancias = PALETA_CARPETAS.map(t => distanciaDeTonos(hex, t.color));
+    const ocupados = new Set();
+    let cercano = 0;
+    distancias.forEach((d, i) => {
+        if (d < _CORE_TONO_PARECIDO) ocupados.add(i);
+        if (d < distancias[cercano]) cercano = i;
+    });
+    if (distancias[cercano] < _CORE_TONO_MISMO) ocupados.add(cercano);
+    return ocupados;
+}
+
+// Antigüedad de una carpeta, para ordenarlas: su fecha de creación y, si
+// faltara o empatara, su id, que crece con cada una.
+function _coreAntiguedadCarpeta(carpeta) {
+    const t = Date.parse(carpeta && carpeta.fechaCreacion);
+    return [isNaN(t) ? 0 : t, Number(carpeta && carpeta.id) || 0];
+}
+
+function _coreEsMasReciente(a, b) {
+    return a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1];
+}
+
+/**
+ * Color para una carpeta nueva: el primer tono de la paleta que no se parezca
+ * al de ninguna carpeta activa (las archivadas ya no están a la vista). Si
+ * todos están tomados se repite el que lleva más tiempo sin usarse —el tono
+ * cuya carpeta más reciente es la más antigua—, que la primera vez es el de
+ * la carpeta más antigua. Devuelve { color, nombre, repetido }.
+ */
+function colorParaCarpetaNueva(carpetas) {
+    const ultimoUso = PALETA_CARPETAS.map(() => null);
+    for (const c of carpetas || []) {
+        if (!c || c.archivada) continue;
+        const cuando = _coreAntiguedadCarpeta(c);
+        for (const i of _coreTonosOcupados(c.color)) {
+            if (!ultimoUso[i] || _coreEsMasReciente(cuando, ultimoUso[i])) ultimoUso[i] = cuando;
+        }
+    }
+    const libre = ultimoUso.findIndex(u => !u);
+    if (libre !== -1) return { ...PALETA_CARPETAS[libre], repetido: false };
+    let elegido = 0;
+    for (let i = 1; i < ultimoUso.length; i++) {
+        if (_coreEsMasReciente(ultimoUso[elegido], ultimoUso[i])) elegido = i;
+    }
+    return { ...PALETA_CARPETAS[elegido], repetido: true };
+}
+
+// El nombre de una carpeta como lo compara la sincronización (_claveCarpeta
+// en sync.js): dos con la misma clave acaban fusionadas en una.
+function claveNombreCarpeta(nombre) {
+    return String(nombre || '').trim().toLowerCase()
+        .normalize('NFD').replace(/[̀-ͯ]/g, '')
+        .replace(/\s+/g, ' ');
+}
+
+// Palabras con que se nombra una carpeta sin ser parte de su nombre: "la
+// etiqueta del asunto de Zafiro" es "Zafiro", y "Pérez contra el IMSS" es
+// la misma que "Pérez vs IMSS".
+const _PALABRAS_RUIDO_CARPETA = new Set([
+    'el', 'la', 'los', 'las', 'lo', 'del', 'de', 'un', 'una', 'mi', 'mis', 'su', 'sus', 'al', 'a', 'y', 'e',
+    'en', 'con', 'para', 'por', 'que', 'vs', 'v', 'contra', 'versus',
+    'carpeta', 'carpetas', 'etiqueta', 'etiquetas', 'asunto', 'asuntos', 'caso', 'casos',
+    'cliente', 'clientes', 'expediente', 'expedientes', 'juicio', 'juicios', 'tema', 'temas'
+]);
+
+function _corePalabrasCarpeta(texto) {
+    return _normRef(texto).split(/[^a-z0-9]+/).filter(t => t && !_PALABRAS_RUIDO_CARPETA.has(t));
+}
+
+function _coreFirmaPalabras(palabras) {
+    return [...new Set(palabras)].sort().join(' ');
+}
+
+// Cuántas letras hay que cambiar para pasar de una palabra a otra; deja de
+// contar en cuanto pasa del tope.
+function _coreDistanciaEdicion(a, b, tope) {
+    if (Math.abs(a.length - b.length) > tope) return tope + 1;
+    let previa = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+        const fila = [i];
+        let minimo = i;
+        for (let j = 1; j <= b.length; j++) {
+            fila[j] = Math.min(previa[j] + 1, fila[j - 1] + 1, previa[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+            if (fila[j] < minimo) minimo = fila[j];
+        }
+        if (minimo > tope) return tope + 1;
+        previa = fila;
+    }
+    return previa[b.length];
+}
+
+// La misma palabra dicha o escrita con un desliz ("zafiro" y "safiro"), o
+// en singular y plural. Las cortas ("AHO", "IMSS") y las que llevan números
+// van exactas: ahí una letra de diferencia ya es otra cosa.
+function _corePalabrasParecidas(a, b) {
+    if (a === b) return true;
+    const corta = Math.min(a.length, b.length);
+    if (corta < 5 || /\d/.test(a + b)) return false;
+    return _coreDistanciaEdicion(a, b, 2) <= (corta >= 8 ? 2 : 1);
+}
+
+/**
+ * La carpeta que se nombró con un texto libre: "Zafiro", "la del asunto de
+ * Zafiro", "caso Pérez". Devuelve
+ *   { estado: 'unica', carpeta, exacta }   exacta: se dijo su nombre, no algo parecido
+ *   { estado: 'ambigua', candidatas }      varias encajan igual de bien
+ *   { estado: 'ninguna' }
+ * Por su nombre vale también una archivada: crear otra con el mismo nombre
+ * sería peor, porque la sincronización acabaría fusionándolas. Por parecido
+ * (algunas de sus palabras, o con un desliz), solo las activas.
+ * opciones.soloExacta: sin buscar por parecido (se pidió una NUEVA).
+ */
+function buscarCarpetaPorNombre(texto, carpetas, opciones = {}) {
+    const lista = (carpetas || []).filter(c => c && c.nombre);
+    const clave = claveNombreCarpeta(texto);
+    if (!clave) return { estado: 'ninguna' };
+
+    const exactas = lista.filter(c => claveNombreCarpeta(c.nombre) === clave);
+    if (exactas.length) return { estado: 'unica', carpeta: exactas.find(c => !c.archivada) || exactas[0], exacta: true };
+
+    // Las mismas palabras, sin las que solo dicen qué es: "la etiqueta
+    // Zafiro" es la carpeta "Zafiro".
+    const pedidas = _corePalabrasCarpeta(texto);
+    if (!pedidas.length) return { estado: 'ninguna' };
+    const firma = _coreFirmaPalabras(pedidas);
+    const mismas = lista.filter(c => _coreFirmaPalabras(_corePalabrasCarpeta(c.nombre)) === firma);
+    if (mismas.length) {
+        const activas = mismas.filter(c => !c.archivada);
+        if (activas.length > 1) return { estado: 'ambigua', candidatas: activas };
+        return { estado: 'unica', carpeta: activas[0] || mismas[0], exacta: true };
+    }
+    if (opciones.soloExacta) return { estado: 'ninguna' };
+
+    // Por parecido: todo lo dicho está en su nombre ("Zafiro" → "Zafiro vs
+    // Constructora Sol"), mejor si con las mismas palabras aunque alguna lleve
+    // un desliz.
+    // Al revés no: si se dijo más que su nombre ("García Pérez" no es "García"),
+    // es otra.
+    let mejor = 0;
+    let candidatas = [];
+    for (const c of lista) {
+        if (c.archivada) continue;
+        const suyas = _corePalabrasCarpeta(c.nombre);
+        if (!suyas.length) continue;
+        const esta = (palabra, en) => en.some(x => _corePalabrasParecidas(palabra, x));
+        if (!pedidas.every(p => esta(p, suyas))) continue;
+        const puntaje = suyas.every(s => esta(s, pedidas)) ? 2 : 1;
+        if (puntaje < mejor) continue;
+        if (puntaje > mejor) { mejor = puntaje; candidatas = []; }
+        candidatas.push(c);
+    }
+    if (!candidatas.length) return { estado: 'ninguna' };
+    if (candidatas.length === 1) return { estado: 'unica', carpeta: candidatas[0], exacta: false };
+    return { estado: 'ambigua', candidatas };
+}
+
+/**
+ * El nombre con que se crea una carpeta pedida de palabra: sin comillas ni lo
+ * que solo dice qué es ("la etiqueta", "la carpeta nueva"). Lo demás se
+ * respeta, también "Caso" o "Asunto", que a veces sí son parte del nombre.
+ */
+function nombreParaCarpetaNueva(texto) {
+    return String(texto || '')
+        .replace(/[«»“”"‘’]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^(?:(?:la|una|otra)\s+)?(?:nueva\s+)?(?:etiqueta|carpeta)s?(?:\s+nueva)?(?:\s+(?:de|del|para|llamada|que se llame))?(?:\s+|$)/i, '')
+        .replace(/^['\s]+|['\s]+$/g, '')
+        .slice(0, 80)
+        .trim();
+}
