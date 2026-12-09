@@ -4736,6 +4736,326 @@ async function probarAsistenteEtiquetas(navegador) {
 }
 
 /**
+ * El asistente lee acuerdos: fotos tomadas con la cámara (una por toque, se
+ * acumulan), fotos y PDF de la galería, o el texto pegado. Lo que lee se
+ * enseña con una casilla por cosa y el expediente al que va; al confirmar se
+ * guarda solo lo marcado —audiencias al calendario, plazos y pendientes a
+ * Pendientes, la nota en el expediente (que se da de alta si no existe)— y
+ * «deshaz lo último» lo quita todo. La IA está simulada: se revisa lo que se
+ * le manda (las fotos ya achicadas, el PDF tal cual, el texto en el prompt).
+ */
+async function probarAsistenteAcuerdos(navegador) {
+    console.log('\nAsistente: leer acuerdos (fotos, PDF o texto)');
+    const contexto = await navegador.newContext({ viewport: { width: 1280, height: 900 }, locale: 'es-MX', timezoneId: 'America/Cancun' });
+    await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); localStorage.setItem('voz_tts_activado', '0'); } catch (e) {} });
+    const page = await contexto.newPage();
+    const errores = [];
+    page.on('pageerror', e => errores.push(e.message));
+    const CIVIL1 = 'JUZGADO PRIMERO CIVIL CANCUN';
+    const FAMILIAR2 = 'JUZGADO SEGUNDO FAMILIAR ORAL CANCUN';
+    const ACUERDO = {
+        numero_expediente: '123/2025',
+        juzgado_origen: 'Juzgado Primero Civil de Primera Instancia del Distrito Judicial de Cancún',
+        institucion: 'TSJ', tipo_asunto: null, actor: 'Ana Ruiz', demandado: 'Constructora Sol',
+        fecha_acuerdo: '2026-12-01', tipo_acuerdo: 'auto',
+        resumen: 'Se admiten las pruebas ofrecidas y se fija fecha para su desahogo.',
+        fechas: [
+            { tipo: 'audiencia', fecha: '2026-12-15', hora: '10:00', descripcion: 'Audiencia de desahogo de pruebas' },
+            { tipo: 'vencimiento', fecha: '2026-12-10', hora: null, descripcion: 'Vence el plazo para exhibir el pliego de posiciones' }
+        ],
+        acciones_requeridas: ['Preparar a los testigos'],
+        puntos_importantes: ['Si no comparecen, se les tendrá por confesos'],
+        montos: [{ concepto: 'Multa por incomparecencia', cantidad: '$5,000.00' }],
+        expediente_segun_usuario: null
+    };
+    const TEXTO_ACUERDO = 'Cancún, Quintana Roo, a tres de diciembre de dos mil veintiséis. Expediente 88/2026. ' +
+        'Visto el escrito de cuenta, se tiene por presentada la demanda y se admite a trámite en la vía ordinaria civil. ' +
+        'Emplácese a la parte demandada para que dentro del término de nueve días produzca su contestación. ' +
+        'Notifíquese personalmente. Así lo proveyó y firma el Juez Segundo Civil de Primera Instancia del Distrito Judicial de Cancún.';
+    // La IA simulada: lee el acuerdo (lo que llega con el prompt de lectura) y,
+    // para lo demás, contesta la orden que se le dé.
+    const simularIA = (lectura, orden) => page.evaluate(([lectura, orden]) => {
+        window.__lecturas = [];
+        window.llamarIA = async (prompt, op = {}) => {
+            if (/Lee el acuerdo judicial/.test(prompt || '')) {
+                window.__lecturas.push({ prompt, maxTokens: op.maxTokens, adjuntos: (op.adjuntos || []).map(a => ({ mimeType: a.mimeType, datos: a.datos })) });
+                if (lectura === 'FALLA') throw new Error('Sin conexión');
+                return JSON.stringify(lectura);
+            }
+            return JSON.stringify(orden || { accion: 'responder', respuesta: 'Listo.', faltan_datos: false, pregunta: null });
+        };
+    }, [lectura, orden]);
+    // Una "foto" del tamaño que se pida, hecha en la página.
+    const foto = async (ancho, alto, texto) => Buffer.from(await page.evaluate(([w, h, t]) => {
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const x = c.getContext('2d');
+        x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+        x.fillStyle = '#000'; x.font = '64px serif'; x.fillText(t, 80, 160);
+        return c.toDataURL('image/png').split(',')[1];
+    }, [ancho, alto, texto]), 'base64');
+    const PDF = Buffer.from('%PDF-1.4\n1 0 obj<< /Type /Catalog >>endobj\ntrailer<< /Root 1 0 R >>\n%%EOF\n');
+    const elegir = async (boton, archivos) => {
+        const [selector] = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), page.click(boton)]);
+        await selector.setFiles(archivos);
+        return selector;
+    };
+    const fichas = () => page.$$eval('#voz-adjuntos .voz-adjunto', fs => fs.length);
+    const esperarFichas = (n) => page.waitForFunction((n) => document.querySelectorAll('#voz-adjuntos .voz-adjunto').length === n, n, { timeout: 8000 });
+    const confirmacion = async () => {
+        await page.waitForSelector('#voz-confirmacion', { state: 'visible', timeout: 8000 });
+        return (await page.textContent('#voz-confirmacion-texto')).replace(/\s+/g, ' ');
+    };
+    const ultimoMensaje = () => page.evaluate(() => {
+        const m = [...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop();
+        return m ? m.textContent.replace(/\s+/g, ' ').trim() : '';
+    });
+    const datosDe = (id) => page.evaluate(async (id) => ({
+        eventos: (await obtenerEventos()).filter(e => e.expedienteId === id),
+        pendientes: (await obtenerPendientes()).filter(p => p.expedienteId === id),
+        notas: (await obtenerNotas()).filter(n => n.expedienteId === id)
+    }), id);
+    try {
+        await page.goto(`http://localhost:${PUERTO}/index.html`, { waitUntil: 'load' });
+        await page.waitForFunction(() => typeof crearExpedienteCore === 'function' && typeof db !== 'undefined' && !!db && window.IconosEmoji, { timeout: 15000 });
+        await page.waitForTimeout(800);
+        const ids = await page.evaluate(async ([civil, familiar]) => {
+            await guardarConfig('ia_api_key', 'CLAVE-DE-PRUEBA');
+            const civil1 = await crearExpedienteCore({ numero: '123/2025', institucion: 'TSJ', juzgado: civil, actor: 'Ana Ruiz' });
+            const familiar2 = await crearExpedienteCore({ numero: '123/2025', institucion: 'TSJ', juzgado: familiar });
+            return { civil1, familiar2 };
+        }, [CIVIL1, FAMILIAR2]);
+        await page.click('#voz-fab');
+        await page.waitForSelector('#voz-input', { state: 'visible' });
+        // La bienvenida sale después de leer la clave de la IA (asíncrono).
+        await page.waitForSelector('#voz-chat .voz-msg-asistente', { timeout: 8000 });
+
+        // 1) Los botones: cámara y galería, con sus íconos.
+        const botones = await page.evaluate(() => {
+            const q = (s) => document.querySelector(s);
+            return {
+                iconos: [q('#voz-foto use')?.getAttribute('href'), q('#voz-galeria use')?.getAttribute('href')],
+                etiquetas: [q('#voz-foto').getAttribute('aria-label'), q('#voz-galeria').getAttribute('aria-label')],
+                camara: [q('#voz-archivo-camara').accept, q('#voz-archivo-camara').getAttribute('capture'), q('#voz-archivo-camara').multiple],
+                galeria: [q('#voz-archivo-galeria').accept, q('#voz-archivo-galeria').multiple],
+                bienvenida: (document.querySelector('#voz-chat .voz-msg-asistente') || {}).textContent || ''
+            };
+        });
+        igual('acuerdos: botones de cámara y galería con sus íconos', botones.iconos, ['#i-camara', '#i-imagen']);
+        igual('acuerdos: con nombre para lectores de pantalla', botones.etiquetas, ['Tomar foto del acuerdo', 'Elegir fotos o PDF del acuerdo']);
+        igual('acuerdos: la cámara abre la cámara trasera', botones.camara, ['image/*', 'environment', false]);
+        igual('acuerdos: la galería deja elegir varias fotos o un PDF', botones.galeria, ['image/*,application/pdf', true]);
+        verificar('acuerdos: la bienvenida dice que lee acuerdos', /También leo acuerdos/.test(botones.bienvenida), botones.bienvenida);
+
+        // 2) Dos fotos con la cámara, una por toque: se acumulan.
+        await simularIA({ acuerdos: [ACUERDO] });
+        const grande = await foto(3000, 4000, 'EXPEDIENTE 123/2025 - página 1');
+        const chica = await foto(800, 1000, 'página 2');
+        let selector = await elegir('#voz-foto', { name: 'pagina1.png', mimeType: 'image/png', buffer: grande });
+        igual('cámara: un toque, una foto', selector.isMultiple(), false);
+        await esperarFichas(1);
+        await elegir('#voz-foto', { name: 'pagina2.png', mimeType: 'image/png', buffer: chica });
+        await esperarFichas(2);
+        // 3) De la galería, varias a la vez y un PDF.
+        selector = await elegir('#voz-galeria', [
+            { name: 'otra.png', mimeType: 'image/png', buffer: chica },
+            { name: 'acuerdo.pdf', mimeType: 'application/pdf', buffer: PDF }
+        ]);
+        igual('galería: deja elegir varios', selector.isMultiple(), true);
+        await esperarFichas(4);
+        let bandeja = await page.evaluate(() => ({
+            quitar: [...document.querySelectorAll('#voz-adjuntos .voz-adjunto-quitar')].map(b => b.getAttribute('aria-label')),
+            miniaturas: [...document.querySelectorAll('#voz-adjuntos .voz-adjunto img')].map(i => i.src.startsWith('data:image/jpeg;base64,')),
+            pista: (document.querySelector('#voz-adjuntos .voz-adjuntos-hint') || {}).textContent || '',
+            placeholder: document.getElementById('voz-input').placeholder
+        }));
+        igual('bandeja: cada cosa con su botón para quitarla', bandeja.quitar, ['Quitar foto 1', 'Quitar foto 2', 'Quitar foto 3', 'Quitar PDF acuerdo.pdf']);
+        igual('bandeja: miniaturas de las fotos', bandeja.miniaturas, [true, true, true]);
+        verificar('bandeja: dice qué se va a leer y cómo agregar páginas', /Toca ➤ para que lea 3 fotos y un PDF\. ¿Tiene más páginas\?/.test(bandeja.pista), bandeja.pista);
+        igual('bandeja: el campo pide de qué expediente es', bandeja.placeholder, 'De qué expediente es (opcional)…');
+        // Se quita la tercera foto (se eligió por error).
+        await page.click('#voz-adjuntos .voz-adjunto-quitar[aria-label="Quitar foto 3"]');
+        await esperarFichas(3);
+
+        // 4) ➤ con la indicación: lee todo junto y enseña lo que encontró.
+        await page.fill('#voz-input', 'es del primero civil');
+        await page.click('#voz-enviar');
+        let conf = await confirmacion();
+        const lectura = await page.evaluate(async () => {
+            const l = window.__lecturas[0];
+            const medida = (b64) => new Promise(ok => { const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.onerror = () => ok(null); i.src = 'data:image/jpeg;base64,' + b64; });
+            return {
+                tipos: l.adjuntos.map(a => a.mimeType),
+                medidas: [await medida(l.adjuntos[0].datos), await medida(l.adjuntos[1].datos)],
+                pdf: l.adjuntos[2].datos,
+                indicacion: /LO QUE DIJO EL USUARIO[^\n]*es del primero civil/.test(l.prompt),
+                maxTokens: l.maxTokens
+            };
+        });
+        igual('lectura: van las dos fotos y el PDF, en orden', lectura.tipos, ['image/jpeg', 'image/jpeg', 'application/pdf']);
+        igual('lectura: la foto grande se achica (lado largo 2048) y la chica no', lectura.medidas, [[1536, 2048], [800, 1000]]);
+        igual('lectura: el PDF va tal cual', lectura.pdf, PDF.toString('base64'));
+        igual('lectura: con lo que escribió como pista del expediente', lectura.indicacion, true);
+        const enviado = await page.evaluate(() => {
+            const m = [...document.querySelectorAll('#voz-chat .voz-msg-usuario')].pop();
+            return { miniaturas: m.querySelectorAll('.voz-msg-adjuntos img').length, pdf: m.querySelectorAll('.voz-msg-adjuntos .voz-adjunto-doc').length, texto: m.textContent.trim(),
+                bandejaOculta: document.getElementById('voz-adjuntos').hidden };
+        });
+        igual('chat: lo mandado se ve como mensaje suyo, y la bandeja se vacía', enviado, { miniaturas: 2, pdf: 1, texto: 'PDFes del primero civil', bandejaOculta: true });
+
+        const revision = await page.evaluate(() => {
+            const card = document.querySelector('.voz-revision .voz-acuerdo');
+            const sel = card.querySelector('select');
+            return {
+                titulo: card.querySelector('.voz-acuerdo-titulo').textContent,
+                destino: sel.value,
+                opciones: [...sel.options].map(o => o.textContent),
+                grupos: [...card.querySelectorAll('.voz-acuerdo-grupo')].map(g => g.textContent.trim()),
+                casillas: [...card.querySelectorAll('.voz-check')].map(l => [l.querySelector('input').checked, l.textContent.replace(/\s+/g, ' ').trim()])
+            };
+        });
+        verificar('revisión: el acuerdo con su número y órgano', /^Exp\. 123\/2025 · Juzgado Primero Civil/.test(revision.titulo), revision.titulo);
+        igual('revisión: va al 123/2025 del primero civil (no al del familiar)', revision.destino, 'id:' + ids.civil1);
+        igual('revisión: se puede mandar a otro o dejar sin expediente', revision.opciones,
+            [`123/2025 · ${CIVIL1}`, 'Sin expediente (con el número 123/2025)', `123/2025 · ${FAMILIAR2}`]);
+        igual('revisión: audiencias al calendario, lo demás a Pendientes y la nota', revision.grupos, ['Al calendario', 'A Pendientes', 'En el expediente']);
+        igual('revisión: una casilla por cosa, todas marcadas', revision.casillas.map(c => c[0]), [true, true, true, true]);
+        verificar('revisión: la audiencia con su fecha y hora', /^Audiencia de desahogo de pruebas — martes, 15 de diciembre( de 2026)? a las 10:00/.test(revision.casillas[0][1]), revision.casillas[0][1]);
+        verificar('revisión: lo que hay que hacer, sin fecha', revision.casillas[2][1] === 'Preparar a los testigos (sin fecha)', revision.casillas[2][1]);
+        verificar('revisión: la nota dice qué lleva', /^Nota con el resumen, 1 punto importante y 1 monto/.test(revision.casillas[3][1]), revision.casillas[3][1]);
+        verificar('confirmación: la redacta la app con lo marcado', conf.includes(`Guardar lo que dice el acuerdo: 1 audiencia en el calendario, 2 pendientes y la nota del acuerdo, en el expediente 123/2025 (${CIVIL1})`), conf);
+
+        // 5) Desmarcar y cambiar el expediente cambia lo que se confirma.
+        await page.click('.voz-revision .voz-acuerdo .voz-check >> text=Preparar a los testigos');
+        conf = await confirmacion();
+        verificar('confirmación: desmarcar se refleja al momento', conf.includes('1 audiencia en el calendario, 1 pendiente y la nota del acuerdo'), conf);
+        await page.selectOption('.voz-revision select', 'id:' + ids.familiar2);
+        conf = await confirmacion();
+        verificar('confirmación: y el expediente elegido', conf.includes(`en el expediente 123/2025 (${FAMILIAR2})`), conf);
+        await page.selectOption('.voz-revision select', 'id:' + ids.civil1);
+        igual('nada se guarda antes de confirmar', await datosDe(ids.civil1), { eventos: [], pendientes: [], notas: [] });
+
+        // 6) Confirmar guarda lo marcado.
+        await page.click('#voz-btn-confirmar');
+        await page.waitForFunction(() => /Listo: guardé/.test(([...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop() || {}).textContent || ''), null, { timeout: 8000 });
+        const fin = await ultimoMensaje();
+        verificar('guardar: lo dice como quedó', fin.includes('Listo: guardé 1 audiencia en el calendario, 1 pendiente y la nota del acuerdo, en el expediente 123/2025.'), fin);
+        const guardado = await datosDe(ids.civil1);
+        igual('guardar: la audiencia en el calendario, a su hora y marcada como leída por la IA',
+            guardado.eventos.map(e => [e.tipo, e.fechaInicio, e.origenIA, /^Juzgado Primero Civil de Primera Instancia/.test(e.juzgadoOrigen || '')]),
+            [['audiencia', '2026-12-15T15:00:00.000Z', true, true]]);
+        igual('guardar: el plazo en Pendientes, con su fecha', guardado.pendientes.map(p => [p.titulo, p.fechaLimite]),
+            [['Vence el plazo para exhibir el pliego de posiciones', '2026-12-10T05:00:00.000Z']]);
+        igual('guardar: la nota en el expediente', guardado.notas.map(n => n.titulo), ['Análisis IA - Exp. 123/2025 - acuerdo del 1/12/2026']);
+        verificar('guardar: la nota dice de dónde salió', guardado.notas[0] && /Leído por el asistente \(2 fotos y un PDF\)/.test(guardado.notas[0].contenido), guardado.notas[0] && guardado.notas[0].contenido);
+        igual('guardar: lo desmarcado no se guarda', (await datosDe(ids.familiar2)), { eventos: [], pendientes: [], notas: [] });
+        igual('revisión: confirmada ya no cambia', await page.evaluate(() => {
+            const r = document.querySelector('.voz-revision');
+            return [r.classList.contains('voz-revision-cerrada'), [...r.querySelectorAll('input, select')].every(x => x.disabled)];
+        }), [true, true]);
+
+        // 7) «Deshaz lo último» lo quita todo de una vez.
+        await simularIA('FALLA', { accion: 'deshacer', parametros: {}, faltan_datos: false, pregunta: null, resumen: 'Deshacer' });
+        await page.fill('#voz-input', 'deshaz lo último');
+        await page.click('#voz-enviar');
+        await page.waitForFunction(() => /Deshecho/.test(([...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop() || {}).textContent || ''), null, { timeout: 8000 });
+        igual('deshacer: quita la audiencia, el pendiente y la nota', await datosDe(ids.civil1), { eventos: [], pendientes: [], notas: [] });
+
+        // 8) Pegar el texto de un acuerdo: va a la bandeja, no al campo.
+        const ACUERDO_NUEVO = { ...ACUERDO, numero_expediente: '88/2026', juzgado_origen: 'Juzgado Segundo Civil de Primera Instancia del Distrito Judicial de Cancún',
+            fecha_acuerdo: '2026-12-03', tipo_acuerdo: 'admisión', resumen: 'Se admite la demanda y se ordena emplazar.', fechas: [],
+            acciones_requeridas: ['Emplazar a la parte demandada'], puntos_importantes: [], montos: [] };
+        await simularIA({ acuerdos: [ACUERDO_NUEVO] });
+        await page.evaluate((texto) => {
+            const dt = new DataTransfer();
+            dt.setData('text/plain', texto);
+            document.getElementById('voz-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        }, TEXTO_ACUERDO);
+        await esperarFichas(1);
+        igual('pegar: el acuerdo queda en la bandeja, no en el campo', [await page.inputValue('#voz-input'),
+            await page.getAttribute('#voz-adjuntos .voz-adjunto-quitar', 'aria-label')], ['', 'Quitar texto del acuerdo']);
+        await page.click('#voz-enviar');
+        conf = await confirmacion();
+        const leido = await page.evaluate(() => ({ adjuntos: window.__lecturas[0].adjuntos.length, texto: window.__lecturas[0].prompt.includes('Emplácese a la parte demandada') }));
+        igual('pegar: el texto va en el prompt, sin archivos', leido, { adjuntos: 0, texto: true });
+        igual('pegar: un número que no tiene, en su juzgado: se propone darlo de alta', await page.inputValue('.voz-revision:not(.voz-revision-cerrada) select'), 'nuevo');
+        verificar('confirmación: dice que lo da de alta', conf.includes('en el expediente 88/2026, que se da de alta en JUZGADO SEGUNDO CIVIL CANCUN'), conf);
+        await page.click('#voz-btn-confirmar');
+        await page.waitForFunction(() => /Listo: guardé/.test(([...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop() || {}).textContent || ''), null, { timeout: 8000 });
+        const alta = await page.evaluate(async () => {
+            const e = (await obtenerExpedientes()).find(x => x.numero === '88/2026');
+            return e ? { juzgado: e.juzgado, institucion: e.institucion, pendientes: (await obtenerPendientes()).filter(p => p.expedienteId === e.id).map(p => p.titulo),
+                notas: (await obtenerNotas()).filter(n => n.expedienteId === e.id).length } : null;
+        });
+        igual('alta: el expediente nuevo, en su juzgado del catálogo, con lo leído', alta,
+            { juzgado: 'JUZGADO SEGUNDO CIVIL CANCUN', institucion: 'TSJ', pendientes: ['Emplazar a la parte demandada'], notas: 1 });
+        verificar('alta: se ve en la lista de expedientes', await page.evaluate(() => /88\/2026/.test(document.getElementById('lista-expedientes')?.textContent || '')));
+
+        // 9) Si falla la lectura, lo mandado vuelve a la bandeja.
+        await simularIA('FALLA');
+        await elegir('#voz-galeria', { name: 'pagina.png', mimeType: 'image/png', buffer: chica });
+        await esperarFichas(1);
+        await page.click('#voz-enviar');
+        await page.waitForFunction(() => /No pude leer el acuerdo/.test(([...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop() || {}).textContent || ''), null, { timeout: 8000 });
+        verificar('falla: dice qué pasó y cómo reintentar', /No pude leer el acuerdo: Sin conexión\. Lo que mandaste sigue abajo: toca ➤ para intentarlo otra vez\./.test(await ultimoMensaje()), await ultimoMensaje());
+        igual('falla: la foto sigue en la bandeja', await fichas(), 1);
+        await page.click('#voz-adjuntos .voz-adjunto-quitar');
+        await esperarFichas(0);
+
+        // 10) «Analiza este acuerdo» sin mandar nada: lo pide, con los mismos botones.
+        await simularIA({ acuerdos: [ACUERDO] }, { accion: 'analizar_acuerdo', faltan_datos: false, pregunta: null, resumen: 'Leer el acuerdo',
+            parametros: { acuerdoEnElMensaje: false, expedienteId: null, expedienteRef: '123/2025 del familiar' } });
+        await page.fill('#voz-input', 'analiza el acuerdo del 123/2025 del familiar');
+        await page.click('#voz-enviar');
+        await page.waitForFunction(() => /Mándame el acuerdo/.test(([...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop() || {}).textContent || ''), null, { timeout: 8000 });
+        await elegir('#voz-chat .voz-msg-asistente:last-child .voz-chip:first-child', { name: 'foto.png', mimeType: 'image/png', buffer: chica });
+        await esperarFichas(1);
+        await page.click('#voz-enviar');
+        conf = await confirmacion();
+        verificar('pedido: recuerda de qué expediente dijo que era', conf.includes(`en el expediente 123/2025 (${FAMILIAR2})`), conf);
+        // «No, es del primero civil» mientras espera: cambia el expediente sin leer otra vez.
+        await page.fill('#voz-input', 'no, es del 123/2025 del primero civil');
+        await page.click('#voz-enviar');
+        await page.waitForFunction(() => /Va al expediente 123\/2025/.test(([...document.querySelectorAll('#voz-chat .voz-msg-asistente')].pop() || {}).textContent || ''), null, { timeout: 8000 });
+        igual('corrección: cambia el expediente en la revisión', await page.inputValue('.voz-revision:not(.voz-revision-cerrada) select'), 'id:' + ids.civil1);
+        igual('corrección: sin volver a leer el acuerdo', await page.evaluate(() => window.__lecturas.length), 1);
+        await page.click('#voz-btn-cancelar');
+        igual('cancelar: no guarda nada', await datosDe(ids.civil1), { eventos: [], pendientes: [], notas: [] });
+
+        // 11) En el panel no queda ningún emoji a la vista (salvo la flecha de enviar).
+        const sueltos = await page.evaluate(() => {
+            const emoji = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+            const out = [];
+            const w = document.createTreeWalker(document.getElementById('voz-panel'), NodeFilter.SHOW_TEXT);
+            let n;
+            while ((n = w.nextNode())) {
+                const t = n.nodeValue.replace(/➤/g, '');
+                if (emoji.test(t) && n.parentElement && n.parentElement.offsetParent !== null) out.push(t.trim().slice(0, 40));
+            }
+            return out;
+        });
+        igual('íconos: en el asistente, ningún emoji a la vista', sueltos, []);
+
+        // 12) En un celular caben los botones sin desbordar.
+        await page.setViewportSize({ width: 375, height: 760 });
+        await page.waitForTimeout(300);
+        const celular = await page.evaluate(() => {
+            const pie = document.querySelector('#voz-panel .voz-footer');
+            const input = document.getElementById('voz-input').getBoundingClientRect();
+            const visibles = ['voz-mic', 'voz-foto', 'voz-galeria', 'voz-enviar'].map(id => {
+                const r = document.getElementById(id).getBoundingClientRect();
+                return r.width > 0 && r.right <= window.innerWidth + 0.5;
+            });
+            return { desborda: pie.scrollWidth > pie.clientWidth + 1, anchoCampo: input.width >= 100, visibles };
+        });
+        igual('celular: los cuatro botones y el campo caben', celular, { desborda: false, anchoCampo: true, visibles: [true, true, true, true] });
+        igual('sin errores de JavaScript', errores, []);
+    } finally {
+        await contexto.close();
+    }
+}
+
+/**
  * Dos asuntos del PJF con el mismo número ante el mismo órgano pero de distinto
  * tipo de asunto (un amparo directo y un recurso de revisión 577/2026 del mismo
  * tribunal) son asuntos distintos. El barrido de duplicados, que corre en cada
@@ -7861,6 +8181,7 @@ async function main() {
         await probarImportacionPorTipoDeAsunto(navegador);
         await probarVinculoDeAnalisisIA(navegador);
         await probarAsistenteMicrofonoYPendientes(navegador);
+        await probarAsistenteAcuerdos(navegador);
 
     } finally {
         await navegador.close();

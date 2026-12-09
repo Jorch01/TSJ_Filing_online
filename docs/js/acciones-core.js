@@ -108,6 +108,14 @@ async function crearEventoCore(datos) {
     };
     // De dónde vino (p. ej. una audiencia del seguimiento semanal).
     if (datos.origen && typeof datos.origen === 'object') evento.origen = { ...datos.origen };
+    // Leído de un acuerdo con la IA: de qué acuerdo y órgano viene, para
+    // enseñarlo al abrir el evento (con la marca «IA» del calendario).
+    if (datos.origenIA) {
+        evento.origenIA = true;
+        for (const k of ['tipoAcuerdo', 'resumen', 'juzgadoOrigen', 'numeroExpediente', 'institucion']) {
+            if (datos[k] != null && datos[k] !== '') evento[k] = datos[k];
+        }
+    }
     const nuevoId = await agregarEvento(evento);
     await _coreRefrescarUI();
     await _coreSincronizar();
