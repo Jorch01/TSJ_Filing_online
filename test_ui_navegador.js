@@ -4827,6 +4827,8 @@ async function probarAsistenteAcuerdos(navegador) {
         }, [CIVIL1, FAMILIAR2]);
         await page.click('#voz-fab');
         await page.waitForSelector('#voz-input', { state: 'visible' });
+        // La bienvenida sale después de leer la clave de la IA (asíncrono).
+        await page.waitForSelector('#voz-chat .voz-msg-asistente', { timeout: 8000 });
 
         // 1) Los botones: cámara y galería, con sus íconos.
         const botones = await page.evaluate(() => {
