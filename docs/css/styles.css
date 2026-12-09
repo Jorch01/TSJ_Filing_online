@@ -4497,6 +4497,127 @@ textarea:focus {
 
 .voz-btn-config { margin-top: 0.5rem; }
 
+/* Asistente: fotos, PDF o texto de un acuerdo para que los lea la IA */
+.voz-btn-adjuntar {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 1rem;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.voz-btn-adjuntar:hover { background: var(--bg-tertiary); color: var(--primary); }
+/* Los selectores de archivo no se ven: los abren 📷 y 🖼️. */
+.voz-archivo {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    pointer-events: none;
+}
+#voz-adjuntos {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.7rem 0.1rem;
+    border-top: 1px solid var(--border-color);
+    max-height: 9rem;
+    overflow-y: auto;
+    /* En el panel (una columna flex) se encogía hasta cortar la ayuda: el que cede es el chat. */
+    flex-shrink: 0;
+}
+#voz-adjuntos[hidden] { display: none; }
+.voz-adjunto {
+    position: relative;
+    width: 52px;
+    height: 52px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-tertiary);
+    overflow: hidden;
+}
+.voz-adjunto img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.voz-adjunto-doc {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.2rem;
+    font-size: 0.66rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-align: center;
+}
+.voz-adjunto-quitar {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 50%;
+    border: none;
+    background: rgba(0, 0, 0, 0.62);
+    color: #fff;
+    font-size: 0.6rem;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.voz-adjuntos-hint { flex-basis: 100%; font-size: 0.74rem; color: var(--text-secondary); }
+#voz-panel.voz-soltar { outline: 2px dashed var(--primary); outline-offset: -6px; }
+.voz-msg-adjuntos { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-bottom: 0.3rem; }
+.voz-msg-adjuntos img {
+    width: 56px;
+    height: 56px;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+}
+.voz-msg-adjuntos .voz-adjunto-doc {
+    padding: 0.2rem 0.45rem;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.18);
+    color: inherit;
+}
+/* La revisión de un acuerdo: lo leído, con una casilla por cosa que se guarda. */
+.voz-msg.voz-revision { max-width: 100%; }
+.voz-acuerdo { border-top: 1px solid var(--border-color); margin-top: 0.5rem; padding-top: 0.5rem; }
+.voz-acuerdo-titulo { font-size: 0.86rem; }
+.voz-acuerdo-sub { font-size: 0.74rem; color: var(--text-secondary); margin-top: 0.1rem; }
+.voz-acuerdo-resumen { margin: 0.35rem 0; font-size: 0.82rem; }
+.voz-acuerdo-destino { display: block; font-size: 0.78rem; margin: 0.4rem 0 0.2rem; }
+.voz-acuerdo-destino select {
+    display: block;
+    width: 100%;
+    margin-top: 0.2rem;
+    padding: 0.3rem 0.4rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-size: 0.8rem;
+}
+.voz-acuerdo-grupo { margin-top: 0.5rem; font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); }
+.voz-check { display: flex; align-items: flex-start; gap: 0.4rem; margin-top: 0.25rem; font-size: 0.8rem; cursor: pointer; }
+.voz-check input { margin-top: 0.15rem; flex-shrink: 0; }
+.voz-check small { color: var(--text-secondary); }
+.voz-acuerdo-puntos { font-size: 0.76rem; color: var(--text-secondary); }
+.voz-revision-cerrada .voz-check,
+.voz-revision-cerrada .voz-acuerdo-destino { opacity: 0.6; cursor: default; }
+
 @media (max-width: 600px) {
     #voz-panel {
         right: 0.5rem;

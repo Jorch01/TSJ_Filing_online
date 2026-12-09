@@ -7493,6 +7493,11 @@ function _contenidosGemini(prompt, opciones) {
     if (opciones.audio) {
         partes.push({ inlineData: { mimeType: opciones.audio.mimeType, data: opciones.audio.datos } });
     }
+    // Fotos o PDF de un acuerdo: entran tal cual y el modelo los lee, en el
+    // orden en que vienen (las páginas de un acuerdo van seguidas).
+    for (const a of Array.isArray(opciones.adjuntos) ? opciones.adjuntos : []) {
+        if (a && a.mimeType && a.datos) partes.push({ inlineData: { mimeType: a.mimeType, data: a.datos } });
+    }
     return [{ role: 'user', parts: partes }];
 }
 
