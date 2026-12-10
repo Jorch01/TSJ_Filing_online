@@ -2,7 +2,7 @@
 
 > Versión 2026-11-12. Fundamento: arts. 14, 15 y 16 de la Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF 20-03-2025, última reforma DOF 14-11-2025).
 
-Última actualización: 14 de noviembre de 2026.
+Última actualización: 10 de diciembre de 2026.
 
 ## 1. Quién es el responsable
 
@@ -80,11 +80,11 @@ Estas funciones son opcionales y usan **tus propias claves o cuentas**. Los dato
 
 | Función | Proveedor | Qué se envía |
 |---|---|---|
-| Lectura de acuerdos con IA, asistente de voz y transcripción | Google (API de Gemini) | **El texto completo del acuerdo**, el audio de tu voz y, en el asistente, la lista de tus expedientes y tu agenda como contexto |
+| Funciones de IA (análisis de acuerdos, asistente y dictado) | Google (API de Gemini) | El material que agregues para su análisis (texto, imágenes, documentos o audio) y, en el asistente, datos de tus expedientes y tu agenda como contexto |
 | Recordatorios por correo | EmailJS y tu proveedor de correo | Título, fecha, hora y descripción del evento, y el correo destino |
 | Calendario | Google Calendar | Título, fecha, descripción y expediente de cada evento |
 
-**Atención con la IA.** Según los términos de Google para la API de Gemini, en el **nivel gratuito** Google usa lo que envías para mejorar sus productos, revisores humanos pueden leerlo, y Google pide no enviar información personal, sensible o confidencial. En el **nivel de pago** no lo usa para entrenar sus modelos. Para acuerdos de tus clientes, te recomendamos usar una clave de pago o no usar la función. La Herramienta te pedirá confirmarlo antes del primer uso.
+**Atención con la IA.** Según los términos de Google para la API de Gemini, en el **nivel gratuito** Google usa lo que envías para mejorar sus productos, revisores humanos pueden leerlo, y Google pide no enviar información personal, sensible o confidencial. En el **nivel de pago** no lo usa para entrenar sus modelos. Para material de tus clientes, te recomendamos usar una clave de pago o no usar la función. La Herramienta te pedirá confirmarlo antes del primer uso.
 
 ## 6. Con quién compartimos los datos
 

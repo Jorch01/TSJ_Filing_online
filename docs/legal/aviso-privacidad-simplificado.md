@@ -34,10 +34,10 @@
 
 > **Uso de inteligencia artificial**
 >
-> Para leer un acuerdo, transcribir tu voz o atender una orden del asistente, la app envía **el texto completo del acuerdo, el audio y, en el asistente, la lista de tus expedientes y tu agenda** a Google (API de Gemini) **con tu propia clave**. Empírica no recibe esa información.
+> Cuando usas la IA (para analizar un acuerdo, dictar o pedirle algo al asistente), el material que agregues para su análisis, como texto, imágenes, documentos o audio, puede enviarse a Google (API de Gemini) **con tu propia clave**. En el asistente también pueden enviarse datos de tus expedientes y tu agenda como contexto. Empírica no recibe esa información.
 >
 > Según los términos de Google, en el **nivel gratuito** Google usa lo que envías para mejorar sus productos, revisores humanos pueden leerlo, y Google pide no enviar datos personales ni confidenciales. En el **nivel de pago** no lo usa para entrenar sus modelos.
 >
-> Los acuerdos suelen contener datos de tus clientes y de terceros, y a veces datos sensibles. Como responsable de esos datos y obligado al secreto profesional, decides tú si los envías. Para material de clientes, te recomendamos una clave de pago.
+> Ese material puede contener datos de tus clientes y de terceros, y a veces datos sensibles. Como responsable de esos datos y obligado al secreto profesional, decides tú si los envías. Para material de clientes, te recomendamos una clave de pago.
 >
 > ☐ Entiendo qué se envía y a quién, y quiero usar la IA con mi clave. *(Puedes retirarlo en Configuración › Privacidad.)*
