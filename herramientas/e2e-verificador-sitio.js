@@ -28,9 +28,11 @@ let pasadas = 0; const fallos = [];
 const verificar = (d, c, det) => { if (c) { pasadas++; console.log('  ✓ ' + d); } else { fallos.push(d); console.log('  ✗ ' + d + (det !== undefined ? '\n      ' + det : '')); } };
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.json': 'application/json', '.xml': 'application/xml', '.webp': 'image/webp' };
-const marcia = (id, title, status) => ({
-    id, applicationNumber: id.replace(/\D/g, '').slice(-6), registrationNumber: status === 'REGISTRADO' ? '8' + id.replace(/\D/g, '').slice(-5) : '',
-    title, status, appType: 'REGISTRO DE MARCA', owners: ['TITULAR DE ' + title], dates: { application: '10/02/2019', expiry: '10/02/2029' }, goodsAndServices: '', classes: [], images: ''
+// Un resultado de Marcanet 2.0 como lo entrega el Worker (compacto).
+const m2 = (e, denominacion, registro) => ({
+    t: 1, a: 1985, e, registro: registro || null, clases: '25', denominacion, estatus: registro ? 'Concedido' : 'En trámite', vigencia: registro ? '2029-02-10' : null,
+    presentacion: '2019-02-10', registroFecha: registro ? '2019-08-10' : null, tipoSolicitud: 'REGISTRO DE MARCA', tipoMarca: 'NOMINATIVA',
+    titulares: ['TITULAR DE ' + denominacion], puntaje: 100
 });
 
 (async () => {
@@ -56,7 +58,7 @@ const marcia = (id, title, status) => ({
     const ficha = (id, reg) => ({ fichaId: id, gaceta: 'Conservación de los Derechos', seccion: 'Marcas Renovadas en el Mes', ejemplar: 'Febrero de 2026', fechaPuestaCirculacion: '10/02/2026',
     datos: [{ descripcion: 'Denominación', datoTxt: 'LUNA AZUL' }, { descripcion: 'Clase', datoTxt: '' }].concat(reg ? [{ descripcion: 'Registro de Marca', datoTxt: reg }] : []) });
 const FICHAS_GACETA = [ficha(9001, '811111'), ficha(9002, '811112'), ficha(9003, ''), ficha(9004, '')];
-const MARCAS = { 'luna azul': [marcia('RM201900111111', 'LUNA AZUL', 'REGISTRADO')], 'sol naciente': [marcia('RM201900222222', 'MAR ABIERTO', 'REGISTRADO')] };
+const MARCAS = { 'luna azul': [m2(111111, 'LUNA AZUL', 811111)], 'sol naciente': [m2(222222, 'MAR ABIERTO', 822222)] };
     let denominacionActual = 'luna azul';
 
     async function atender(page, ruta) {
@@ -64,17 +66,18 @@ const MARCAS = { 'luna azul': [marcia('RM201900111111', 'LUNA AZUL', 'REGISTRADO
         const origen = req.headers()['origin'] || '';
         const ip = '203.0.113.' + (page.__ipFinal || 7);
         // Rutas del IMPI (simuladas) tras comprobar que traen el pase
-        const IMPI = ['/marcia/csrf', '/marcia/search', '/marcia/results', '/marcanet/fonetica', '/marcanet/full-detail', '/siga/search'];
-        if (req.method() !== 'OPTIONS' && (IMPI.includes(url.pathname) || url.pathname.startsWith('/marcia/view/'))) {
-            const exigen = ['/marcia/search', '/marcanet/fonetica', '/siga/search'];
+        const IMPI = ['/marcanet2/fonetica', '/marcanet2/simple', '/marcanet2/detalles', '/marcanet2/expediente', '/siga/search'];
+        if (req.method() !== 'OPTIONS' && IMPI.includes(url.pathname)) {
+            const exigen = ['/marcanet2/fonetica', '/marcanet2/simple', '/siga/search'];
             if (exigen.includes(url.pathname) && !req.headers()['x-tsj-cuota']) { estadisticas.sinPase++; return ruta.fulfill({ status: 402, headers: cors(origen), body: JSON.stringify({ error: 'sin pase', cuota: true }) }); }
             estadisticas.impi++;
             const marcas = MARCAS[denominacionActual];
             let cuerpo = {};
-            if (url.pathname === '/marcia/search') cuerpo = { id: 'S1', count: marcas.length };
-            else if (url.pathname === '/marcia/results') cuerpo = { resultPage: marcas, totalResults: marcas.length, aggregates: { NICE_CLASSES: [{ key: '25', docCount: 1 }, { key: '35', docCount: 1 }] } };
-            else if (url.pathname === '/marcanet/fonetica') cuerpo = { results: [{ 'Denominación': 'MAR ABIERTO', Expediente: '9100001', Clase: '25', Titular: 'OTRO', 'Situación': 'REGISTRADA' }] };
-            else if (url.pathname === '/marcanet/full-detail') cuerpo = { detail: null };
+            const pedido = req.postData() ? JSON.parse(req.postData()) : {};
+            if (url.pathname === '/marcanet2/simple') cuerpo = { total: marcas.length, results: pedido.texto.toLowerCase() === denominacionActual ? marcas : [] };
+            else if (url.pathname === '/marcanet2/fonetica') cuerpo = { total: 1, results: [m2(9100001, 'MAR ABIERTO', 9100001)] };
+            else if (url.pathname === '/marcanet2/detalles') cuerpo = { results: [] };
+            else if (url.pathname === '/marcanet2/expediente') cuerpo = { expediente: { t: 1, a: 1985, e: pedido.e, registro: null, productos: [{ clase: 25, texto: 'ROPA Y CALZADO' }] } };
             else if (url.pathname === '/siga/search') cuerpo = { successed: true, data: denominacionActual === 'luna azul' ? FICHAS_GACETA : [] };
             return ruta.fulfill({ status: 200, headers: Object.assign({ 'Content-Type': 'application/json' }, cors(origen)), body: JSON.stringify(cuerpo) });
         }
