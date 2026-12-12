@@ -8,8 +8,10 @@
  *
  * De docs/js/impi-viabilidad.js toma, tal cual:
  *   - el MOTOR (comparación de denominaciones, riesgos, dictamen), que es puro; y
- *   - la ORQUESTACIÓN de las consultas (MARCia, Marcanet, SIGA, fichas), que en
- *     la app vive entre funciones de la interfaz pero no usa nada de ella.
+ *   - la ORQUESTACIÓN de las consultas (Marcanet 2.0, SIGA, fichas), que en la
+ *     app vive entre funciones de la interfaz pero no usa nada de ella.
+ * Desde diciembre de 2026 el sitio estudia con Marcanet 2.0 y SIGA: el IMPI
+ * retira MARCia y la Marcanet anterior el 31-dic-2026.
  * Les agrega una cubierta mínima (el proxy y el progreso se inyectan) y expone
  * `VerificadorMarca.estudiar(entrada, { proxyFetch, clientId, progreso })`.
  *
@@ -99,43 +101,37 @@ ${orquestacion}
         if (typeof entorno.proxyFetch !== 'function') throw new Error('Falta proxyFetch');
     }
 
-    /** El estudio completo: las tres fuentes en paralelo y luego las fichas. Igual que ejecutar() en la app, sin interfaz. */
+    /**
+     * El estudio completo con Marcanet 2.0 y SIGA: las búsquedas en paralelo y
+     * luego el estatus, las fichas y la Gaceta de los antecedentes principales.
+     */
     async function estudiar(entrada, opciones) {
         usar(opciones);
         const plan = planDeBusqueda(entrada);
-        pasosDeMARCia(plan);
-        paso('mcn', 'Marcanet: búsqueda fonética (en todas las clases)');
+        pasosDeMarcanet2(entrada, plan);
         paso('siga', 'SIGA: publicaciones en Gaceta');
-        clienteMarcanet = null;
-        const crudo = { marcia: [], marcanet: [], siga: [], fuentes: {} };
-        await Promise.all([consultarMARCia(entrada, crudo, plan.distintivas, plan.comodines), consultarMarcanet(entrada, crudo), consultarSIGA(entrada, crudo)]);
-        const reporte = await completar(entrada, crudo);
+        const crudo = { marcanet2: [], siga: [], fuentes: {} };
+        await Promise.all([consultarMarcanet2(entrada, crudo, plan), consultarSIGA(entrada, crudo)]);
+        const reporte = await completarMcn2(entrada, crudo);
         return { reporte, crudo };
     }
 
-    /** Vuelve a pedir solo lo que no respondió. Igual que reintentar() en la app, sin interfaz ni cuotas. */
+    /** Vuelve a pedir solo lo que no respondió (búsquedas, estatus o fichas). */
     async function reintentar(entrada, crudo, reporte, opciones) {
         usar(opciones);
         const falta = faltantes(reporte);
-        sesionNuevaMarcanet();
         const tareas = [];
-        if (falta.includes('MARCia')) {
-            const plan = planDeBusqueda(entrada);
-            pasosDeMARCia(plan);
-            crudo.marcia = [];
-            tareas.push(consultarMARCia(entrada, crudo, plan.distintivas, plan.comodines));
-        }
         if (falta.includes('Marcanet')) {
-            paso('mcn', 'Marcanet: búsqueda fonética (en todas las clases)');
-            crudo.marcanet = [];
-            tareas.push(consultarMarcanet(entrada, crudo));
+            const plan = planDeBusqueda(entrada);
+            pasosDeMarcanet2(entrada, plan);
+            tareas.push(consultarMarcanet2(entrada, crudo, plan));
         }
         if (falta.includes('SIGA')) {
             paso('siga', 'SIGA: publicaciones en Gaceta');
             tareas.push(consultarSIGA(entrada, crudo));
         }
         await Promise.all(tareas);
-        return { reporte: await completar(entrada, crudo), crudo };
+        return { reporte: await completarMcn2(entrada, crudo), crudo };
     }
 
     const API = Object.assign({}, Motor, { estudiar, reintentar, faltantes, planDeBusqueda });

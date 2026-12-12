@@ -10,8 +10,9 @@
  *   - el estudio del sitio pide Turnstile, cuenta 1 al mes por IP y no se
  *     concede si falta el secreto, el KV o el origen;
  *   - un intento con Turnstile fallido no gasta el estudio;
- *   - el pase del sitio solo abre las 3 búsquedas del estudio y solo desde el
- *     sitio; no abre las rutas de la app ni las sesiones de tribunales;
+ *   - el pase del sitio solo abre las búsquedas del estudio (incluidas las de
+ *     Marcanet 2.0) y solo desde el sitio; no abre las rutas de la app ni las
+ *     sesiones de tribunales;
  *   - la app sigue igual: sus pases, su CORS y sus rutas no cambian;
  *   - la caché corta es solo del sitio, repite lo idéntico sin volver al IMPI y
  *     nunca guarda vacíos ni errores.
@@ -123,7 +124,7 @@ const peticion = (pase, origen) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota
         const e = envCompleto();
         const paseSitio = await W.crearPase(SECRETO, 'viabilidad_sitio', false, Date.now());
         const paseApp = await W.crearPase(SECRETO, 'viabilidad', false, Date.now());
-        for (const ruta of ['/marcia/search', '/siga/search', '/marcanet/fonetica']) {
+        for (const ruta of ['/marcia/search', '/siga/search', '/marcanet/fonetica', '/marcanet2/fonetica', '/marcanet2/simple']) {
             igual('pase del sitio + origen del sitio abre ' + ruta, await W.revisarPase(e, ruta, peticion(paseSitio, SITIO), Date.now()), null);
         }
         igual('desde www también', await W.revisarPase(e, '/siga/search', peticion(paseSitio, SITIO_WWW), Date.now()), null);
@@ -132,6 +133,10 @@ const peticion = (pase, origen) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota
         }
         verificar('desde la app no sirve', typeof await W.revisarPase(e, '/siga/search', peticion(paseSitio, 'https://tsjia.empirica.mx'), Date.now()) === 'string');
         verificar('sin Origin (curl) no sirve', typeof await W.revisarPase(e, '/siga/search', peticion(paseSitio, ''), Date.now()) === 'string');
+        verificar('las búsquedas de Marcanet 2.0 piden pase', typeof await W.revisarPase(e, '/marcanet2/fonetica', peticion(null, SITIO), Date.now()) === 'string' &&
+            typeof await W.revisarPase(e, '/marcanet2/simple', peticion(null, 'https://tsjia.empirica.mx'), Date.now()) === 'string');
+        igual('su estatus y sus fichas, no (como las fichas de Marcanet)', [await W.revisarPase(e, '/marcanet2/detalles', peticion(null, SITIO), Date.now()), await W.revisarPase(e, '/marcanet2/expediente', peticion(null, SITIO), Date.now())], [null, null]);
+        igual('el pase de la app también abre las búsquedas de Marcanet 2.0', await W.revisarPase(e, '/marcanet2/fonetica', peticion(paseApp, 'https://tsjia.empirica.mx'), Date.now()), null);
         igual('el pase de la app sigue abriendo sus rutas, como antes', await W.revisarPase(e, '/marcanet/titular', peticion(paseApp, 'https://tsjia.empirica.mx'), Date.now()), null);
         verificar('sin pase, nada', typeof await W.revisarPase(e, '/siga/search', peticion(null, SITIO), Date.now()) === 'string');
         igual('con las cuotas apagadas, el comportamiento anterior', await W.revisarPase({}, '/siga/search', peticion(null, SITIO), Date.now()), null);
@@ -146,6 +151,12 @@ const peticion = (pase, origen) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota
         igual('fonética con resultados, sí', W.respuestaCacheable('/marcanet/fonetica', { results: [{ a: 1 }] }), true);
         igual('fonética vacía, no', W.respuestaCacheable('/marcanet/fonetica', { results: [] }), false);
         igual('fonética que devolvió el formulario, no', W.respuestaCacheable('/marcanet/fonetica', { isFormPage: true, results: [{ a: 1 }] }), false);
+        igual('las cuatro de Marcanet 2.0, por POST', ['/marcanet2/fonetica', '/marcanet2/simple', '/marcanet2/detalles', '/marcanet2/expediente'].map(p => W.esRutaCacheableSitio(p, 'POST')), [true, true, true, true]);
+        igual('Marcanet 2.0 con resultados, sí; vacía o con error, no', ['/marcanet2/fonetica', '/marcanet2/simple', '/marcanet2/detalles'].flatMap(p => [
+            W.respuestaCacheable(p, { total: 1, results: [{ e: 1 }] }), W.respuestaCacheable(p, { total: 0, results: [] }), W.respuestaCacheable(p, { error: 'Marcanet (IMPI) no está respondiendo' })]),
+            [true, false, false, true, false, false, true, false, false]);
+        igual('ficha de Marcanet 2.0 con productos, sí; sin ellos, no', [W.respuestaCacheable('/marcanet2/expediente', { expediente: { productos: [{ clase: 25 }] } }),
+            W.respuestaCacheable('/marcanet2/expediente', { expediente: { productos: [] } }), W.respuestaCacheable('/marcanet2/expediente', { expediente: null })], [true, false, false]);
         igual('SIGA bien, sí (aunque no encuentre nada)', W.respuestaCacheable('/siga/search', { successed: true, data: [] }), true);
         igual('SIGA que rechazó, no', W.respuestaCacheable('/siga/search', { successed: false, data: [] }), false);
         igual('ficha de Marcanet sin detalle, no', W.respuestaCacheable('/marcanet/full-detail', { detail: null }), false);
@@ -160,6 +171,7 @@ const peticion = (pase, origen) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota
     fs.unlinkSync(archivo);
 
     // fetch simulado: Turnstile y SIGA; cuenta cuántas veces se fue al IMPI.
+    let mcn2Consultas = 0;
     let sigaConsultas = 0, sigaRespuesta = { successed: true, data: [{ fichaId: 1, denominacion: 'LUNA' }] };
     const respuesta = (cuerpo, status) => ({
         ok: (status || 200) < 400, status: status || 200,
@@ -172,6 +184,10 @@ const peticion = (pase, origen) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota
             return respuesta({ success: /response=token-bueno(&|$)/.test(String(opts.body)) });
         }
         if (u.indexOf('/antiforgery/token') >= 0) return respuesta({});
+        if (u.indexOf('marcanet2.impi.gob.mx/ApiBusquedaMarcas/api/search/phonetic') >= 0) {
+            mcn2Consultas++;
+            return respuesta({ Result: { Status: true }, Data: { TotalRecords: 1, Results: [{ DatosGenerales: { IdTipoSolicitud: 1, AnoSolicitud: 1985, Expediente: 349809, TxtClases: '25', Denominacion: 'LUNAZUL' }, Interesado: [], Coincidencia: { Score: 90 } }] } });
+        }
         if (u.indexOf('/api/BusquedaFicha/GetFichas') >= 0) { sigaConsultas++; return respuesta(sigaRespuesta); }
         throw new Error('fetch inesperado: ' + u);
     };
@@ -236,6 +252,13 @@ const peticion = (pase, origen) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota
         igual('el pase del sitio no abre las sesiones de tribunales (Premium)', [sesiones.status, ds && ds.premium], [402, true]);
         const sinPase = await llamar('/siga/search', { origen: SITIO, metodo: 'POST', cuerpo: { Busqueda: 'LUNA' } });
         igual('sin pase: 402', sinPase.status, 402);
+        const m1 = await llamar('/marcanet2/fonetica', { origen: SITIO, metodo: 'POST', cuerpo: { denominacion: 'LUNA AZUL', clases: [25] }, pase: paseSitio });
+        const dm1 = await json(m1);
+        igual('/marcanet2/fonetica con pase del sitio: 200, compacta y con CORS', [m1.status, dm1.results[0].denominacion, dm1.results[0].e, m1.headers.get('Access-Control-Allow-Origin'), mcn2Consultas], [200, 'LUNAZUL', 349809, SITIO, 1]);
+        const m2 = await llamar('/marcanet2/fonetica', { origen: SITIO, metodo: 'POST', cuerpo: { denominacion: 'LUNA AZUL', clases: [25] }, pase: paseSitio });
+        igual('la idéntica sale de la caché', [m2.headers.get('X-Cache'), mcn2Consultas], ['HIT', 1]);
+        igual('/marcanet2/fonetica sin pase: 402', (await llamar('/marcanet2/fonetica', { origen: SITIO, metodo: 'POST', cuerpo: { denominacion: 'X' } })).status, 402);
+        igual('/marcanet2/fonetica por GET: 405', (await llamar('/marcanet2/fonetica', { origen: SITIO, pase: paseSitio })).status, 405);
     }
 
     console.log('\nCaché corta');
