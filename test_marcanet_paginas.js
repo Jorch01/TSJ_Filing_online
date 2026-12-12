@@ -204,7 +204,7 @@ const exps = (d) => (d.results || []).map(r => r['Expediente']);
     {
         verificar('el worker anuncia una versión con paginación (2026-10-28 o posterior)', (FUENTE.match(/const WORKER_VERSION = '(\d{4}-\d{2}-\d{2})/) || [])[1] >= '2026-10-28');
         const viab = fs.readFileSync(path.join(__dirname, 'docs', 'js', 'impi-viabilidad.js'), 'utf8');
-        verificar('el estudio de viabilidad pide más resultados a Marcanet', /maxResultados: MAX_MARCANET/.test(viab));
+        verificar('el estudio de viabilidad ya no usa el Marcanet anterior: busca en Marcanet 2.0', /consultarMarcanet2\(entrada, crudo, plan\)/.test(viab) && !/'\/marcanet\/fonetica'/.test(viab));
         const pestaña = fs.readFileSync(path.join(__dirname, 'docs', 'js', 'impi-search.js'), 'utf8');
         verificar('la pestaña y la vigilancia no (cambiarían lo que cuentan como nuevo)', !/maxResultados/.test(pestaña));
     }

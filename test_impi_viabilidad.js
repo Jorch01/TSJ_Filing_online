@@ -567,7 +567,7 @@ console.log('\nEl logotipo: la búsqueda por imagen de MARCia');
     igual('pero va en el reporte', [sinLogo.logotipo, conLogo.logotipo && conLogo.logotipo.marcas.length], [null, 4]);
     verificar('sin logotipo, se recomienda la búsqueda figurativa o agregarlo', sinLogo.recomendaciones.some(r => /búsqueda figurativa.*o agrega el logotipo al estudio/.test(r)), sinLogo.recomendaciones.join('\n'));
     verificar('con logotipo, revisar a ojo los que encontró y complementar con Viena',
-        conLogo.recomendaciones.some(r => /^Revisa a ojo los 4 logotipos/.test(r) && /no dice cuánto se parecen/.test(r) && /códigos de Viena/.test(r) && /«02 Feb 2020»/.test(r)),
+        conLogo.recomendaciones.some(r => /^Revisa a ojo los 4 logotipos/.test(r) && /no dice si se confunden/.test(r) && /códigos de Viena/.test(r) && /«02 Feb 2020»/.test(r)),
         conLogo.recomendaciones.join('\n'));
     verificar('y ya no pide la búsqueda figurativa', !conLogo.recomendaciones.some(r => /búsqueda figurativa/.test(r)));
     const fallo = V.analizar({ ...entrada, conLogotipo: true }, { ...base, logotipo: { ok: false, error: 'MARCia respondió vacío', lotes: [] } }, AHORA);
@@ -575,10 +575,26 @@ console.log('\nEl logotipo: la búsqueda por imagen de MARCia');
     verificar('la observación dice que los logotipos van aparte, sin calificar', conLogo.observaciones.some(o => /se listan sin calificar/.test(o.texto)));
     verificar('y sin logotipo, sugiere agregarlo', sinLogo.observaciones.some(o => /agrega el logotipo al estudio/.test(o.texto)));
     const texto = V.resumenTexto(conLogo);
-    verificar('el resumen en texto lista los logotipos con su lugar', /LOGOTIPOS PARECIDOS \(MARCia, búsqueda por imagen; sin calificar\)/.test(texto) &&
-        /• 1\.º en MARCia: LUNA AZUL — clase 30, 43/.test(texto) && /«02 Feb 2020»/.test(texto), texto.slice(texto.indexOf('LOGOTIPOS'), texto.indexOf('LOGOTIPOS') + 400));
+    verificar('el resumen en texto lista los logotipos con su lugar', /LOGOTIPOS PARECIDOS \(búsqueda por imagen; sin calificar\)/.test(texto) &&
+        /• 1\.º lugar: LUNA AZUL — clase 30, 43/.test(texto) && /«02 Feb 2020»/.test(texto), texto.slice(texto.indexOf('LOGOTIPOS'), texto.indexOf('LOGOTIPOS') + 400));
     verificar('y si falló, lo dice', /La búsqueda por imagen no respondió: MARCia respondió vacío/.test(V.resumenTexto(fallo)));
     igual('las imágenes de MARCia se guardan completas en los antecedentes', V.desdeMARCia(fila('RM1999', 'X', 'REGISTRADO', '1/1/2020')).imagen, 'https://marcia.impi.gob.mx/marcas/image/RM1999');
+}
+
+console.log('\nEl logotipo: la búsqueda por imagen de Marcanet 2.0');
+{
+    // Como llegan de la ruta /marcanet2/figurativa del proxy, ya repartidos por clase.
+    const r2 = (e, denominacion, extra) => ({ t: 1, a: 2019, e, denominacion, registro: null, estatus: 'En trámite', vigencia: null, presentacion: '2019-02-10',
+        clases: '30', titulares: ['TITULAR ' + e], tipoMarca: 'MIXTA', puntaje: 0.2, imagen: 'https://d2x7leg1if9j7v.cloudfront.net/MXS/tmimages/M' + e + '/thumb.png', ...(extra || {}) });
+    const crudo = { ok: true, error: '', miniatura: '', lotes: [
+        { clase: 30, total: 2, resultados: [r2(111, 'LUNA AZUL', { registro: 5000, vigencia: '2029-02-10', clases: '30 43' }), r2(222, 'SOL', { imagen: 'https://otro.com/x.png' })] },
+        { clase: 43, total: 1, resultados: [r2(111, 'LUNA AZUL', { registro: 5000, vigencia: '2029-02-10', clases: '30 43' })] }] };
+    const L = V.resumenLogotipo(crudo, AHORA);
+    igual('una vez por expediente, con su clave de Marcanet 2.0 como id y sus clases', L.marcas.map(m => [m.id, m.titulo, m.lugar, m.clases]),
+        [['1-2019-111', 'LUNA AZUL', 1, [30, 43]], ['1-2019-222', 'SOL', 2, [30]]]);
+    igual('la miniatura del CDN del IMPI se queda; otra no', L.marcas.map(m => m.imagen), ['https://d2x7leg1if9j7v.cloudfront.net/MXS/tmimages/M111/thumb.png', '']);
+    verificar('con registro y vigencia, su estado sale como en el estudio', /^REGISTRADA, vigente hasta 10\/02\/2029/.test(L.marcas[0].estado), L.marcas[0].estado);
+    igual('y la solicitud más reciente, de su fecha de presentación', L.masReciente, '10/02/2019');
 }
 
 console.log(`\n${pasadas} pasadas, ${fallos.length} fallidas`);

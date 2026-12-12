@@ -77,15 +77,12 @@ function internet(rompe, bitacora) {
         }
         if (h === 'throbbing-scene-1c2b.enlilh.workers.dev') {
             const p = u.pathname;
-            if (p === '/health') return JSON_({ status: 'ok', version: VERSION, services: ['marcia', 'siga', 'marcanet', 'sesiones'], cuotas: true });
+            if (p === '/health') return JSON_({ status: 'ok', version: VERSION, services: ['siga', 'marcanet2', 'sesiones'], cuotas: true });
             if (p === '/cuota') return JSON_({ servidor: true, permitido: true, premium: true, pase: PASE });
-            if (p === '/marcia/csrf') return JSON_({ csrf: 'tok', sessionActive: true }, 200, { 'x-impi-session': 'sesion-1' });
-            if (p === '/marcia/search') return JSON_({ id: 'busqueda-1', count: 120 }, 200, { 'x-impi-session': 'sesion-2' });
-            if (p === '/marcia/results') return JSON_({ totalResults: 120, resultPage: [{ id: 1 }] });
             if (p === '/siga/areas') return JSON_({ successed: true, data: [{ idArea: 1 }, { idArea: 2 }, { idArea: 3 }] });
             if (p === '/siga/search') return JSON_({ successed: true, data: [{ datos: [] }] });
-            if (p === '/marcanet/session') return JSON_({ sessionActive: true });
-            if (p === '/marcanet/fonetica') return JSON_({ results: [{ Expediente: '1' }] });
+            if (p === '/marcanet2/numero') return JSON_({ results: [] });
+            if (p === '/marcanet2/fonetica') return JSON_({ total: 40, results: [{ t: 1, a: 1985, e: 1, denominacion: 'COCA COLA' }] });
             if (p === '/api/sesiones') return JSON_({ version: 2, desde: '2026-11-09', hasta: '2026-11-20', completo: true, errores: [], sesiones: [] });
         }
         return new Response('no existe en el internet falso: ' + url, { status: 404 });
@@ -102,9 +99,9 @@ const estados = (r) => Object.fromEntries(r.chequeos.map(c => [c.id, c.estado]))
     const bit = [];
     const sana = await M.correr(base({ fetch: internet(null, bit), env: conTodo }));
     verificar('todas las pruebas dan ok', sana.chequeos.every(c => c.estado === 'ok'), JSON.stringify(estados(sana)));
-    verificar('son 15 pruebas, con ids únicos', sana.chequeos.length === 15 && new Set(sana.chequeos.map(c => c.id)).size === 15);
+    verificar('son 13 pruebas, con ids únicos', sana.chequeos.length === 13 && new Set(sana.chequeos.map(c => c.id)).size === 13);
     verificar('el pase viaja en X-TSJ-Cuota a las rutas que lo exigen',
-        ['/api/sesiones', '/marcia/search', '/siga/search', '/marcanet/fonetica'].every(r =>
+        ['/api/sesiones', '/siga/search', '/marcanet2/fonetica'].every(r =>
             bit.some(b => b.url.includes(r) && b.init.headers['X-TSJ-Cuota'] === PASE)));
     verificar('/api/sesiones se pide con refresh=1 (sin caché) y un expediente inventado',
         bit.some(b => /\/api\/sesiones\?refresh=1&exp=462%3A1%2F2000/.test(b.url)));
@@ -114,19 +111,18 @@ const estados = (r) => Object.fromEntries(r.chequeos.map(c => [c.id, c.estado]))
         !bit.some(b => b.url.includes(CLAVE_GEMINI)) && bit.filter(b => b.url.includes('generativelanguage')).every(b => b.init.headers['x-goog-api-key'] === CLAVE_GEMINI));
     verificar('el monitor se identifica con un User-Agent propio y no manda Origin',
         bit.every(b => b.init.headers['User-Agent'] === M.USER_AGENT && !('Origin' in b.init.headers)) && /TSJ-Monitor/.test(M.USER_AGENT));
-    verificar('MARCia reenvía la sesión que devolvió el Worker',
-        bit.some(b => b.url.includes('/marcia/search') && b.init.headers['X-IMPI-Session'] === 'sesion-1') &&
-        bit.some(b => b.url.includes('/marcia/results') && b.init.headers['X-IMPI-Session'] === 'sesion-2'));
+    verificar('ya no se prueba MARCia ni el Marcanet anterior (se retiran el 31-dic-2026)',
+        !bit.some(b => /\/marcia\/|\/marcanet\//.test(b.url)) && bit.some(b => b.url.includes('/marcanet2/numero')));
 
     console.log('\n── Sin los secretos opcionales');
     const sinNada = await M.correr(base({ fetch: internet(), env: {} }));
     igual('se omiten solo las que necesitan licencia o clave',
         sinNada.chequeos.filter(c => c.estado === 'omitida').map(c => c.id).sort(),
-        ['gemini', 'licencia-premium', 'marcanet-busqueda', 'marcia-busqueda', 'sesiones-sise', 'siga-busqueda']);
-    verificar('omitir NO es fallar', sinNada.resumen.falla === 0 && sinNada.resumen.omitida === 6 && sinNada.resumen.ok === 9);
+        ['gemini', 'licencia-premium', 'marcanet2-busqueda', 'sesiones-sise', 'siga-busqueda']);
+    verificar('omitir NO es fallar', sinNada.resumen.falla === 0 && sinNada.resumen.omitida === 5 && sinNada.resumen.ok === 8);
     verificar('el resultado dice qué secreto falta', /MONITOR_LICENCIA_CODIGO/.test(por(sinNada, 'sesiones-sise').detalle) && /GEMINI_API_KEY/.test(por(sinNada, 'gemini').detalle));
-    verificar('lo que no necesita pase se prueba igual (sesiones de MARCia, SIGA y Marcanet)',
-        ['marcia-sesion', 'siga-areas', 'marcanet-sesion', 'worker-salud', 'licencias-api', 'estrados-laborales'].every(id => por(sinNada, id).estado === 'ok'));
+    verificar('lo que no necesita pase se prueba igual (SIGA y Marcanet 2.0 por número)',
+        ['marcanet2-numero', 'siga-areas', 'worker-salud', 'licencias-api', 'estrados-laborales'].every(id => por(sinNada, id).estado === 'ok'));
 
     console.log('\n── Rupturas: cada una se reporta con su causa');
     const con = (rompe, env) => M.correr(base({ fetch: internet(rompe), env: env || conTodo }));
@@ -141,15 +137,15 @@ const estados = (r) => Object.fromEntries(r.chequeos.map(c => [c.id, c.estado]))
     verificar('estrados laborales sin sus campos → falla y dice cuáles',
         por(r, 'estrados-laborales').estado === 'falla' && /FechaInicio/.test(por(r, 'estrados-laborales').detalle) && /unidad 20/.test(por(r, 'estrados-laborales').detalle), por(r, 'estrados-laborales').detalle);
 
-    r = await con((u) => u.endsWith('/health') ? JSON_({ status: 'ok', version: VERSION, services: ['marcia', 'siga', 'marcanet', 'sesiones'], cuotas: false }) : null);
+    r = await con((u) => u.endsWith('/health') ? JSON_({ status: 'ok', version: VERSION, services: ['siga', 'marcanet2', 'sesiones'], cuotas: false }) : null);
     verificar('cuotas apagadas en el Worker → falla', por(r, 'worker-salud').estado === 'falla' && /CUOTA_SECRETO/.test(por(r, 'worker-salud').detalle));
 
-    r = await con((u) => u.endsWith('/health') ? JSON_({ status: 'ok', version: '2020-01-01-vieja', services: ['marcia', 'siga', 'marcanet', 'sesiones'], cuotas: true }) : null);
+    r = await con((u) => u.endsWith('/health') ? JSON_({ status: 'ok', version: '2020-01-01-vieja', services: ['siga', 'marcanet2', 'sesiones'], cuotas: true }) : null);
     verificar('Worker desfasado del repo → AVISO, no falla',
         por(r, 'worker-salud').estado === 'aviso' && r.resumen.falla === 0 && /2020-01-01-vieja/.test(por(r, 'worker-salud').detalle) && new RegExp(VERSION).test(por(r, 'worker-salud').detalle), por(r, 'worker-salud').detalle);
 
     r = await con((u) => u.endsWith('/health') ? JSON_({ status: 'ok', services: ['marcia'], cuotas: true }) : null);
-    verificar('un Worker viejo que no ofrece sesiones → falla', por(r, 'worker-salud').estado === 'falla' && /siga, marcanet, sesiones/.test(por(r, 'worker-salud').detalle));
+    verificar('un Worker viejo que no ofrece sesiones → falla', por(r, 'worker-salud').estado === 'falla' && /siga, marcanet2, sesiones/.test(por(r, 'worker-salud').detalle));
 
     r = await con((u) => u.includes('script.google.com') ? HTML('Error de Apps Script') : null);
     verificar('el Apps Script devuelve HTML en vez de JSON → falla', por(r, 'licencias-api').estado === 'falla' && /no devolvió JSON/.test(por(r, 'licencias-api').detalle));
@@ -160,17 +156,17 @@ const estados = (r) => Object.fromEntries(r.chequeos.map(c => [c.id, c.estado]))
     verificar('licencia que el Worker no reconoce → falla con el motivo de la API de licencias',
         por(r, 'licencia-premium').estado === 'falla' && /Licencia expirada/.test(por(r, 'licencia-premium').detalle), por(r, 'licencia-premium').detalle);
     verificar('si falla la licencia, lo que depende de su pase queda "no probada" (no suma fallas)',
-        ['sesiones-sise', 'marcia-busqueda', 'siga-busqueda', 'marcanet-busqueda'].every(id => por(r, id).estado === 'omitida' && /licencia-premium/.test(por(r, id).detalle)) && r.resumen.falla === 1);
+        ['sesiones-sise', 'siga-busqueda', 'marcanet2-busqueda'].every(id => por(r, id).estado === 'omitida' && /licencia-premium/.test(por(r, id).detalle)) && r.resumen.falla === 1);
 
-    r = await con((u) => u.includes('/marcanet/fonetica') ? JSON_({ isFormPage: true }) : null);
-    verificar('Marcanet devuelve el formulario → falla', por(r, 'marcanet-busqueda').estado === 'falla' && /formulario/.test(por(r, 'marcanet-busqueda').detalle));
+    r = await con((u) => u.includes('/marcanet2/fonetica') ? JSON_({ total: 0, results: [] }) : null);
+    verificar('Marcanet 2.0 sin resultados para una marca famosa → falla', por(r, 'marcanet2-busqueda').estado === 'falla' && /marca famosa/.test(por(r, 'marcanet2-busqueda').detalle));
     r = await con((u) => u.includes('/siga/search') ? JSON_({ successed: true, data: [] }) : null);
     verificar('SIGA sin fichas para una marca famosa → falla', por(r, 'siga-busqueda').estado === 'falla');
-    r = await con((u) => u.includes('/marcia/results') ? JSON_({ totalResults: 0, resultPage: [] }) : null);
-    verificar('MARCia sin resultados para una marca famosa → falla', por(r, 'marcia-busqueda').estado === 'falla');
-    r = await con((u) => u.includes('/marcia/csrf') ? JSON_({ error: 'MARCia no respondió' }, 502) : null);
-    verificar('MARCia caído (502 del Worker) → falla en sesión y en búsqueda, con el HTTP',
-        por(r, 'marcia-sesion').estado === 'falla' && /HTTP 502/.test(por(r, 'marcia-sesion').detalle) && por(r, 'marcia-busqueda').estado === 'falla');
+    r = await con((u) => u.includes('/marcanet2/numero') ? JSON_({ datos: 'otro formato' }) : null);
+    verificar('Marcanet 2.0 cambia de formato → falla', por(r, 'marcanet2-numero').estado === 'falla' && /cambió el formato/.test(por(r, 'marcanet2-numero').detalle));
+    r = await con((u) => u.includes('/marcanet2/') ? JSON_({ error: 'Marcanet (IMPI) no está respondiendo' }, 502) : null);
+    verificar('Marcanet 2.0 caído (502 del Worker) → falla en la consulta y en la búsqueda, con el HTTP',
+        por(r, 'marcanet2-numero').estado === 'falla' && /HTTP 502/.test(por(r, 'marcanet2-numero').detalle) && por(r, 'marcanet2-busqueda').estado === 'falla');
     r = await con((u) => u.includes('/siga/search') ? JSON_({ error: 'Se alcanzó el límite', cuota: true }, 402) : null);
     verificar('un 402 del Worker se explica como pase rechazado', por(r, 'siga-busqueda').estado === 'falla' && /pase \(HTTP 402\)/.test(por(r, 'siga-busqueda').detalle));
 
@@ -228,7 +224,7 @@ const estados = (r) => Object.fromEntries(r.chequeos.map(c => [c.id, c.estado]))
         env: conTodo,
         fetch: internet((u) => {
             const eco = ' licencia ' + LICENCIA + ' clave ' + CLAVE_GEMINI + ' pase ' + PASE + ' correo cliente@despacho.mx';
-            if (u.includes('/marcia/results') || u.includes('/siga/search') || u.includes('/marcanet/fonetica') || u.includes('/api/sesiones')) return JSON_({ error: 'falló' + eco }, 500);
+            if (u.includes('/marcanet2/numero') || u.includes('/siga/search') || u.includes('/marcanet2/fonetica') || u.includes('/api/sesiones')) return JSON_({ error: 'falló' + eco }, 500);
             if (u.includes('generativelanguage') && u.includes(':generate')) return JSON_({ error: { message: 'mal' + eco } }, 500);
         })
     }));
@@ -241,7 +237,7 @@ const estados = (r) => Object.fromEntries(r.chequeos.map(c => [c.id, c.estado]))
         'a [secreto] b [clave] c [pase] d [correo]');
     verificar('limpiar() recorta lo largo', M.limpiar('a'.repeat(1000)).length <= 300);
     verificar('las consultas del monitor son fijas e inventadas (ni un cliente ni un expediente real)',
-        M.CONSULTAS.sesiones === '462:1/2000' && M.CONSULTAS.pjf.expediente === '1/2000' && M.CONSULTAS.marca === 'COCA COLA');
+        M.CONSULTAS.sesiones === '462:1/2000' && M.CONSULTAS.pjf.expediente === '1/2000' && M.CONSULTAS.marca === 'COCA COLA' && M.CONSULTAS.expedienteMarca === '1');
 
     console.log('\n── Informe y --solo');
     const md = M.informeMarkdown(r, {});

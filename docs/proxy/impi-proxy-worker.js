@@ -33,7 +33,7 @@
 
 // Sirve para confirmar, desde /health, que el worker publicado es el esperado.
 // Actualízala cuando el cambio valga la pena verificar tras desplegar.
-const WORKER_VERSION = '2026-12-12-marcanet2';
+const WORKER_VERSION = '2026-12-12-marcanet2-app';
 
 const ALLOWED_ORIGINS = [
     'https://jorch01.github.io',
@@ -116,7 +116,7 @@ const CUOTAS = {
 // Las rutas que hacen una búsqueda nueva necesitan pase; paginar, ver un
 // detalle o pedir la sesión, no.
 const RUTAS_CON_PASE = ['/marcia/search', '/marcia/imagen', '/siga/search', '/marcanet/fonetica', '/marcanet/expediente', '/marcanet/registro', '/marcanet/titular',
-    '/marcanet2/fonetica', '/marcanet2/simple'];
+    '/marcanet2/fonetica', '/marcanet2/simple', '/marcanet2/figurativa'];
 const LICENCIAS_API = 'https://script.google.com/macros/s/AKfycbyK8kudH83BoBEN-NHLo7sPpdsIuqTdnusZcr08aRO_oXtv0frwzo8bpG9JWn9EoHbrLQ/exec';
 
 function cuotasActivas(env) {
@@ -565,11 +565,16 @@ export default {
                 response = await handleMarcanetFullDetail(request, { buscarPorNombre: conPase });
             }
             // ===== Marcanet 2.0 (sustituye a Marcanet y MARCia desde el 31-dic-2026) =====
+            else if (path.startsWith('/marcanet2/logo/')) {
+                response = request.method === 'GET'
+                    ? await atenderMcn2Logo(path.slice('/marcanet2/logo/'.length), (u, o) => fetch(u, o))
+                    : jsonSimple({ error: 'Solo GET' }, 405);
+            }
             else if (MCN2_RUTAS.includes(path)) {
                 let cuerpo = {};
                 if (request.method === 'POST') { try { cuerpo = await request.json(); } catch (e) { /* cuerpo vacío */ } }
                 const r = request.method === 'POST'
-                    ? await atenderMcn2(path, cuerpo, (u, o) => fetch(u, o), Date.now())
+                    ? await atenderMcn2(path, cuerpo, (u, o) => fetch(u, o), Date.now(), env && env.CUOTA_SECRETO)
                     : { status: 405, datos: { error: 'Solo POST' } };
                 response = new Response(JSON.stringify(r.datos), { status: r.status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
             }
@@ -665,12 +670,21 @@ async function jsonDelIMPI(resp, servicio) {
 // búsquedas en Marcanet 2.0 (marcanet2.impi.gob.mx), que es una API JSON:
 //   POST /marcanet2/fonetica   { denominacion, clases: ['25'], umbral }   (sin clases: todas)
 //   POST /marcanet2/simple     { texto, clases, paginas }   (denominaciones que contienen el texto; hasta 3 páginas de 100)
+//                              { texto, titular, apoderado, expediente, registro, clases, producto, viena,
+//                                estatus, tipoSolicitud, fecha: { campo, desde, hasta }, pagina, porPagina }
+//                                (con «pagina»: una sola página y un «continuar» para pedir las demás)
+//   POST /marcanet2/figurativa { imagen (base64), clases, porPagina }   (logotipos parecidos, del más al menos)
+//   POST /marcanet2/pagina     { continuar, pagina, porPagina }   (otra página de una búsqueda; no gasta búsquedas)
+//   POST /marcanet2/numero     { expediente } o { registro }   (el número exacto; para la cartera y lo vigilado,
+//                                no gasta búsquedas, como las fichas)
 //   POST /marcanet2/detalles   { claves: [{ t, a, e }] }   (estatus, registro y vigencia; hasta 50)
-//   POST /marcanet2/expediente { t, a, e }   (productos y servicios, clase por clase)
+//   POST /marcanet2/expediente { t, a, e }   (la ficha: productos y servicios, Viena, titulares)
 // Un expediente se identifica por tipo de solicitud, año y número (t, a, e).
 // Todo sale compacto y sin datos de contacto de los titulares:
 //   { t, a, e, registro, clases, denominacion, estatus, vigencia, presentacion,
-//     registroFecha, tipoSolicitud, tipoMarca, titulares, puntaje }
+//     registroFecha, tipoSolicitud, tipoMarca, titulares, puntaje, imagen }
+// «continuar» lleva la búsqueda firmada (con CUOTA_SECRETO), así que paginar
+// no pide otro pase ni deja cambiar lo que se busca.
 // La API pide un par antifalsificación (su cookie más la cabecera
 // X-XSRF-TOKEN): se pide uno, se reusa unos minutos y, si el IMPI lo rechaza,
 // se pide otro una vez.
@@ -682,7 +696,12 @@ const MCN2_POR_PAGINA = 100;
 const MCN2_MAX_CLAVES = 50;
 const MCN2_MAX_CLASES = 20;
 const MCN2_VIDA_PERMISO = 10 * 60 * 1000;
-const MCN2_RUTAS = ['/marcanet2/fonetica', '/marcanet2/simple', '/marcanet2/detalles', '/marcanet2/expediente'];
+const MCN2_VIDA_CONTINUAR = 2 * 60 * 60 * 1000;
+const MCN2_MAX_IMAGEN = 3000000;   // caracteres de base64 (unos 2 MB de imagen)
+const MCN2_MAX_PAGINA = 1000;
+const MCN2_RUTAS = ['/marcanet2/fonetica', '/marcanet2/simple', '/marcanet2/figurativa', '/marcanet2/pagina', '/marcanet2/numero', '/marcanet2/detalles', '/marcanet2/expediente'];
+// Las miniaturas de los logotipos las sirve el IMPI desde su CDN.
+const MCN2_IMAGEN_CDN = /^https:\/\/[a-z0-9]+\.cloudfront\.net\/[\w\/.%-]+$/i;
 let mcn2Permiso = null;
 
 const MCN2_CAIDO = 'Marcanet (IMPI) no está respondiendo';
@@ -803,8 +822,14 @@ function mcn2Compacto(r) {
         tipoSolicitud: mcn2Texto(g.TipoSolicitud, 80),
         tipoMarca: mcn2Texto(g.TipoMarca, 40),
         titulares: mcn2Titulares(r && r.Interesado, 'NombreInteresado', 'RelacionDescripcion'),
-        puntaje: r && r.Coincidencia && r.Coincidencia.Score != null ? Number(r.Coincidencia.Score) : null
+        puntaje: r && r.Coincidencia && r.Coincidencia.Score != null ? Number(r.Coincidencia.Score) : null,
+        imagen: r && r.SignoDistintivo && MCN2_IMAGEN_CDN.test(String(r.SignoDistintivo.Imagen || '')) ? String(r.SignoDistintivo.Imagen) : null
     };
+}
+
+/** Solo los nombres de una lista de personas (sin domicilio, teléfono ni correo). */
+function mcn2Nombres(lista, max) {
+    return Array.from(new Set((Array.isArray(lista) ? lista : []).map(i => mcn2Texto(i && i.Nombre, 200)).filter(Boolean))).slice(0, max || 10);
 }
 
 /** La ficha de un expediente, compacta: lo que ampara en cada clase. */
@@ -824,25 +849,164 @@ function mcn2Expediente(d) {
         tipoSolicitud: mcn2Texto(d.TipoSolicitudDescripcion, 80),
         titulares: mcn2Titulares(d.Titulares, 'Nombre', null),
         productos,
-        baja: !!Number(d.IndBaja)
+        baja: !!Number(d.IndBaja),
+        clases: mcn2Texto(d.TextoClases, 160),
+        tipoMarca: mcn2Texto(d.TipoComposicionDescripcion || d.TipoMarcaDescripcion, 40),
+        origen: mcn2Texto(d.OrigenDescripcion, 60),
+        oficina: mcn2Texto(d.OficinaReceptoraDescripcion, 80),
+        primerUso: mcn2Fecha(d.FechaPrimerUso),
+        oposicion: mcn2Fecha(d.FechaOposicion),
+        descripcion: mcn2Texto(d.DescripcionMarca, 1000),
+        leyendas: mcn2Texto(d.LeyendasFiguras, 500),
+        traduccion: mcn2Texto(d.Traduccion, 300),
+        transliteracion: mcn2Texto(d.Transliteracion, 300),
+        viena: (Array.isArray(d.CodigoViena) ? d.CodigoViena : []).map(v => ({
+            codigo: mcn2Texto(v && v.Codigo, 20), descripcion: mcn2Texto(v && v.Descripcion, 300)
+        })).filter(v => v.codigo).slice(0, 40),
+        licenciatarios: mcn2Nombres(d.Licenciatarios, 10),
+        titularesAnteriores: mcn2Nombres(d.TitularesAnteriores, 10),
+        nacionalidad: mcn2Texto(Array.isArray(d.Titulares) && d.Titulares[0] && d.Titulares[0].Nacionalidad, 10)
     };
 }
 
 function mcn2BusquedaSimple(texto, clases, pagina) {
-    const grupos = [{ GroupOperator: 1, Conditions: [{ Type: 0, Field: 'NOM_DENOMINACION', Operator: 0, Value: texto }], SubGroups: [] }];
-    if (clases.length) grupos.push({ GroupOperator: 1, Conditions: clases.map(c => ({ Type: 0, Field: 'COD_CLASE', Operator: 0, Value: c })), SubGroups: [] });
+    return mcn2BusquedaCampos({ texto, clases }, pagina, MCN2_POR_PAGINA);
+}
+
+const MCN2_CAMPOS_FECHA = { presentacion: 'FECHA_PRESENTACION', registro: 'FECHA_REGISTRO', vigencia: 'FECHA_VIGENCIA' };
+
+/** Lo que se puede buscar con la búsqueda simple, limpio. */
+function mcn2Consulta(c) {
+    c = c || {};
+    const numero = v => { const t = String(v == null ? '' : v).replace(/[\s,.]/g, ''); return /^\d{1,8}$/.test(t) ? String(Number(t)) : ''; };
+    const dia = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '';
+    const f = c.fecha && typeof c.fecha === 'object' ? c.fecha : {};
+    const fecha = MCN2_CAMPOS_FECHA[f.campo] && (dia(f.desde) || dia(f.hasta)) ? { campo: f.campo, desde: dia(f.desde), hasta: dia(f.hasta) } : null;
+    const tipo = Number(c.tipoSolicitud);
+    return {
+        texto: mcn2Texto(c.texto, 100),
+        titular: mcn2Texto(c.titular, 150),
+        apoderado: mcn2Texto(c.apoderado, 150),
+        expediente: numero(c.expediente),
+        registro: numero(c.registro),
+        clases: mcn2Clases(c.clases),
+        producto: mcn2Texto(c.producto, 100),
+        viena: /^\d{1,2}(\.\d{1,2}){0,2}$/.test(String(c.viena || '').trim()) ? String(c.viena).trim() : '',
+        // 1 en trámite, 2 concedido, 3 terminado (los valores de Marcanet 2.0)
+        estatus: ['1', '2', '3'].includes(String(c.estatus)) ? String(c.estatus) : '',
+        tipoSolicitud: Number.isInteger(tipo) && tipo >= 1 && tipo <= 99 ? String(tipo) : '',
+        fecha
+    };
+}
+
+/** ¿Trae algo que buscar? (las fechas, el estatus o el tipo solos no bastan) */
+function mcn2HayQueBuscar(q) {
+    return q.texto.length >= 2 || q.titular.length >= 2 || q.apoderado.length >= 2 || !!q.expediente || !!q.registro ||
+        q.producto.length >= 2 || !!q.viena;
+}
+
+/**
+ * La búsqueda simple de Marcanet 2.0: un grupo por campo (se cumplen todos) y
+ * uno con las clases (basta una). Denominación y titular «contienen» el
+ * texto; expediente y registro son el número exacto.
+ */
+function mcn2BusquedaCampos(q, pagina, porPagina) {
+    const campos = [['texto', 'NOM_DENOMINACION'], ['titular', 'NOMBRE_TITULAR'], ['apoderado', 'NOMBRE_APODERADO'], ['expediente', 'EXPEDIENTE'],
+        ['registro', 'REGISTRO'], ['producto', 'PRODUCTO'], ['viena', 'COD_VIENA'], ['estatus', 'FT_ESTATUS_SOLICITUD'], ['tipoSolicitud', 'TIPO_SOLICITUD']];
+    const condicion = (campo, operador, valor) => ({ GroupOperator: 1, Conditions: [{ Type: 0, Field: campo, Operator: operador, Value: valor }], SubGroups: [] });
+    const grupos = campos.filter(([k]) => q[k]).map(([k, campo]) => condicion(campo, 0, q[k]));
+    if (q.clases && q.clases.length) grupos.push({ GroupOperator: 1, Conditions: q.clases.map(c => ({ Type: 0, Field: 'COD_CLASE', Operator: 0, Value: c })), SubGroups: [] });
+    // Fechas: «Entre» (3) va como «desde|hasta»; con una sola, >= (4) o <= (5).
+    if (q.fecha && MCN2_CAMPOS_FECHA[q.fecha.campo]) {
+        const campo = MCN2_CAMPOS_FECHA[q.fecha.campo];
+        if (q.fecha.desde && q.fecha.hasta) grupos.push(condicion(campo, 3, q.fecha.desde + '|' + q.fecha.hasta));
+        else if (q.fecha.desde) grupos.push(condicion(campo, 4, q.fecha.desde));
+        else if (q.fecha.hasta) grupos.push(condicion(campo, 5, q.fecha.hasta));
+    }
     return {
         UseNameSimilarity: false, UseSynonyms: false,
         SearchGroup: { SubGroups: grupos, GroupOperator: 0, Conditions: [] },
-        OrderBy: null, NumeroPagina: pagina, LargoPagina: MCN2_POR_PAGINA
+        OrderBy: null, NumeroPagina: pagina, LargoPagina: porPagina
     };
+}
+
+function mcn2Entero(v, min, max, defecto) {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n >= min ? Math.min(max, n) : defecto;
+}
+
+/** La búsqueda, firmada, para pedir sus otras páginas sin otro pase. */
+async function mcn2Continuar(secreto, consulta, ahora) {
+    const datos = b64url(new TextEncoder().encode(JSON.stringify({ q: consulta, e: ahora + MCN2_VIDA_CONTINUAR })));
+    return datos + '.' + (secreto ? await firmar(secreto, datos) : 'sin-firma');
+}
+
+async function mcn2LeerContinuar(secreto, token, ahora) {
+    if (typeof token !== 'string' || token.length > 4000 || token.indexOf('.') < 0) return null;
+    const [datos, firma] = token.split('.');
+    if (secreto && await firmar(secreto, datos) !== firma) return null;
+    try {
+        const s = atob(datos.replace(/-/g, '+').replace(/_/g, '/'));
+        const json = JSON.parse(decodeURIComponent(escape(s)));
+        return json && json.e > ahora && json.q && typeof json.q === 'object' ? json.q : null;
+    } catch (e) { return null; }
+}
+
+/** Una página de resultados, con lo necesario para pedir las demás. */
+async function mcn2Pagina(data, pagina, consulta, secreto, ahora) {
+    const lote = (data && Array.isArray(data.Results)) ? data.Results : [];
+    const results = lote.map(mcn2Compacto).filter(r => r.e && (r.denominacion || r.imagen));
+    const total = Number(data && data.TotalRecords) || 0;
+    return {
+        status: 200,
+        datos: {
+            total, pagina,
+            paginas: Number(data && data.TotalPages) || (total ? Math.ceil(total / consulta.porPagina) : 1),
+            hayMas: !!(data && data.HasNextPage),
+            results,
+            continuar: await mcn2Continuar(secreto, consulta, ahora)
+        }
+    };
+}
+
+function mcn2PeticionFigurativa(consulta, imagen, pagina) {
+    return {
+        file: imagen || null, ignore_quality: 1, datasets: 'MXS',
+        classes: consulta.clases && consulta.clases.length ? consulta.clases.join(',') : null,
+        search_id: imagen ? null : consulta.searchId, results_per_page: consulta.porPagina, page: pagina
+    };
+}
+
+/**
+ * GET /marcanet2/logo/{tipo}-{año}-{expediente}: el logotipo de un expediente
+ * (api/Logo, que Marcanet 2.0 sirve sin permiso). La app lo necesita como
+ * datos para ponerlo en el PDF: en pantalla lo pide directo, pero el IMPI no
+ * da permiso (CORS) para leerlo desde otra página. `consultar` es fetch.
+ */
+async function atenderMcn2Logo(clave, consultar) {
+    const m = /^(\d{1,2})-(\d{4})-(\d{1,8})$/.exec(String(clave || ''));
+    if (!m) return jsonSimple({ error: 'Expediente no válido' }, 400);
+    let resp;
+    try {
+        resp = await consultar(MCN2_BASE + 'api/Logo?Type=' + Number(m[1]) + '&Year=' + Number(m[2]) + '&Number=' + Number(m[3]), {
+            headers: { 'Accept': 'image/png,image/jpeg,image/*;q=0.8', 'Referer': MCN2_ORIGEN + '/' }
+        });
+    } catch (e) {
+        return jsonSimple({ error: MCN2_CAIDO + MCN2_TEMPORAL }, 502);
+    }
+    if (!resp.ok) return jsonSimple({ error: 'Marcanet 2.0 no tiene imagen para este expediente', status: resp.status }, resp.status === 404 ? 404 : 502);
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    if (bytes.length > MINIATURA_MAX_BYTES) return jsonSimple({ error: 'La imagen es demasiado grande' }, 502);
+    const tipo = tipoDeMiniatura(resp.headers.get('Content-Type'), bytes);
+    if (!tipo) return jsonSimple({ error: 'Marcanet 2.0 no devolvió una imagen para este expediente' }, 502);
+    return new Response(bytes, { status: 200, headers: { 'Content-Type': tipo, 'Cache-Control': 'public, max-age=86400' } });
 }
 
 /**
  * Atiende una ruta /marcanet2/…; `consultar` es fetch (inyectado para las
  * pruebas). → { status, datos }
  */
-async function atenderMcn2(path, cuerpo, consultar, ahora) {
+async function atenderMcn2(path, cuerpo, consultar, ahora, secreto) {
     cuerpo = cuerpo && typeof cuerpo === 'object' ? cuerpo : {};
     try {
         if (path === '/marcanet2/fonetica') {
@@ -856,6 +1020,40 @@ async function atenderMcn2(path, cuerpo, consultar, ahora) {
             const results = todos.map(mcn2Compacto).filter(r => r.e && r.denominacion)
                 .sort((x, y) => (y.puntaje || 0) - (x.puntaje || 0)).slice(0, MCN2_MAX_RESULTADOS);
             return { status: 200, datos: { total: Number(data && data.TotalRecords) || todos.length, results } };
+        }
+        if (path === '/marcanet2/simple' && cuerpo.pagina != null) {
+            const q = mcn2Consulta(cuerpo);
+            if (!mcn2HayQueBuscar(q)) {
+                return { status: 400, datos: { error: 'Falta lo que se va a buscar' } };
+            }
+            const consulta = Object.assign({ tipo: 'simple', porPagina: mcn2Entero(cuerpo.porPagina, 10, MCN2_POR_PAGINA, 50) }, q);
+            const pagina = mcn2Entero(cuerpo.pagina, 1, MCN2_MAX_PAGINA, 1);
+            const data = await mcn2Pedir(consultar, 'api/search/simple', mcn2BusquedaCampos(consulta, pagina, consulta.porPagina), ahora);
+            return await mcn2Pagina(data, pagina, consulta, secreto, ahora);
+        }
+        if (path === '/marcanet2/figurativa') {
+            const imagen = typeof cuerpo.imagen === 'string' ? cuerpo.imagen.replace(/^data:image\/[\w.+-]+;base64,/i, '').replace(/\s+/g, '') : '';
+            if (!imagen) return { status: 400, datos: { error: 'Falta la imagen' } };
+            if (imagen.length > MCN2_MAX_IMAGEN || !/^[A-Za-z0-9+/]+={0,2}$/.test(imagen)) {
+                return { status: 400, datos: { error: 'La imagen no es válida o pesa más de 2 MB' } };
+            }
+            const consulta = { tipo: 'figurativa', searchId: null, clases: mcn2Clases(cuerpo.clases), porPagina: mcn2Entero(cuerpo.porPagina, 10, MCN2_POR_PAGINA, 50) };
+            const data = await mcn2Pedir(consultar, 'api/search/figurative', mcn2PeticionFigurativa(consulta, imagen, 1), ahora);
+            consulta.searchId = data && data.SearchId != null ? mcn2Entero(data.SearchId, 1, 1e12, null) : null;
+            return await mcn2Pagina(data, 1, consulta, secreto, ahora);
+        }
+        if (path === '/marcanet2/pagina') {
+            const consulta = await mcn2LeerContinuar(secreto, cuerpo.continuar, ahora);
+            if (!consulta || (consulta.tipo !== 'simple' && consulta.tipo !== 'figurativa')) {
+                return { status: 400, datos: { error: 'La búsqueda ya venció: vuelve a buscar.', vencida: true } };
+            }
+            const pagina = mcn2Entero(cuerpo.pagina, 1, MCN2_MAX_PAGINA, 1);
+            // Para exportar se puede pedir de 100 en 100; lo buscado no cambia.
+            if (cuerpo.porPagina != null) consulta.porPagina = mcn2Entero(cuerpo.porPagina, 10, MCN2_POR_PAGINA, consulta.porPagina);
+            const data = consulta.tipo === 'figurativa'
+                ? await mcn2Pedir(consultar, 'api/search/figurative', mcn2PeticionFigurativa(consulta, null, pagina), ahora)
+                : await mcn2Pedir(consultar, 'api/search/simple', mcn2BusquedaCampos(consulta, pagina, consulta.porPagina), ahora);
+            return await mcn2Pagina(data, pagina, consulta, secreto, ahora);
         }
         if (path === '/marcanet2/simple') {
             const texto = mcn2Texto(cuerpo.texto, 100);
@@ -873,6 +1071,15 @@ async function atenderMcn2(path, cuerpo, consultar, ahora) {
                 if (!data || !data.HasNextPage || !lote.length) break;
             }
             return { status: 200, datos: { total: total || results.length, results } };
+        }
+        if (path === '/marcanet2/numero') {
+            const q = mcn2Consulta({ expediente: cuerpo.expediente, registro: cuerpo.registro });
+            if (!q.expediente && !q.registro) return { status: 400, datos: { error: 'Falta el número de expediente o de registro' } };
+            // Solo uno de los dos: un número exacto da a lo más unos cuantos expedientes.
+            const solo = q.expediente ? { texto: '', expediente: q.expediente } : { texto: '', registro: q.registro };
+            const data = await mcn2Pedir(consultar, 'api/search/simple', mcn2BusquedaCampos(solo, 1, 10), ahora);
+            const lote = (data && Array.isArray(data.Results)) ? data.Results : [];
+            return { status: 200, datos: { results: lote.map(mcn2Compacto).filter(r => r.e) } };
         }
         if (path === '/marcanet2/detalles') {
             const claves = (Array.isArray(cuerpo.claves) ? cuerpo.claves : []).map(mcn2Clave).filter(Boolean).slice(0, MCN2_MAX_CLAVES);

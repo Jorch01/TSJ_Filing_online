@@ -116,7 +116,20 @@ const conLogo = V.analizar({ ...entrada, conLogotipo: true }, { ...crudo, logoti
     const t = textoDe(doc.content);
     const secciones = doc.content.filter(n => n.headlineLevel === 1).map(n => textoDe(n).trim().replace(/^\d+\.\s+/, ''));
     igual('va después de los antecedentes', secciones, ['Resultado', 'Sobre la denominación', 'Antecedentes a revisar', 'Logotipos parecidos', 'Recomendaciones', 'Fuentes y alcance']);
-    verificar('explica que MARCia solo ordena y que no se califican', /no mide cuánto se parecen/.test(t) && /no se califican ni cuentan en el resultado del estudio/.test(t) && /revisarse a ojo/.test(t));
+    verificar('explica que la búsqueda por imagen solo ordena y que no se califican', /no dice si se confunden/.test(t) && /no se califican ni cuentan en el resultado del estudio/.test(t) && /revisarse a ojo/.test(t));
+    verificar('y nombra el buscador que se usó (este estudio es de MARCia)', /Se buscó el logotipo en MARCia/.test(t));
+    {
+        // Uno de Marcanet 2.0 (sin MARCia entre sus fuentes) lo dice así.
+        const r2 = (e, denominacion) => ({ t: 1, a: 2020, e, denominacion, registro: null, estatus: 'En trámite', presentacion: '2020-08-13', clases: '43', titulares: ['X'],
+            imagen: 'https://d2x7leg1if9j7v.cloudfront.net/MXS/tmimages/M' + e + '/thumb.png' });
+        const nuevo = V.analizar({ ...entrada, conLogotipo: true }, {
+            marcanet2: [{ busqueda: 'mcn2-fonetica', resultados: [r2(1204050, 'LUNFARDO')] }], siga: [],
+            fuentes: { Marcanet: { ok: true, total: 1 }, SIGA: { ok: true, total: 0 } },
+            logotipo: { ok: true, miniatura: PNG_1PX, lotes: [{ clase: 43, total: 1, resultados: [r2(2404330, 'THE GLAMPING COMPANY')] }] }
+        }, AHORA);
+        const t2 = textoDe(R.documentoViabilidad(nuevo, { viabilidad: V, imagenes: {} }).content);
+        verificar('un estudio con Marcanet 2.0 nombra Marcanet 2.0, no MARCia', /Se buscó el logotipo en Marcanet 2\.0/.test(t2) && /\(Marcanet 2\.0 y SIGA\)/.test(t2) && !/MARCia/.test(t2));
+    }
     verificar('con la indexación que declara MARCia', /«02 Feb 2020»/.test(t) && /13\/08\/2020/.test(t));
     verificar('el párrafo inicial dice que el logotipo se buscó aparte', /El logotipo se buscó aparte, con la búsqueda por imagen de MARCia/.test(t));
     const tabla = doc.content.find(n => n.table && n.table.headerRows === 1 && /LOGOTIPO/.test(textoDe(n.table.body[0])));

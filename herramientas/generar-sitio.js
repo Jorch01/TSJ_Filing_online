@@ -317,7 +317,7 @@ const PREGUNTAS_INICIO = (lim, planes) => [
     ['¿Puedo revisar los estrados del Tribunal de Conciliación y Arbitraje y de las Juntas?',
         'Sí. La app arma un marcador para tu navegador que, en la página oficial de estrados de la Secretaría del Trabajo, revisa el periodo que elijas en tramos de 15 días (el máximo que permite el sitio) y deja solo lo publicado de tus expedientes. Funciona en computadora, iPhone y Android.'],
     ['¿Qué es el estudio de viabilidad de marca?',
-        `Escribes la marca y sus clases de Niza y la app busca a la vez en MARCia, en la búsqueda fonética de Marcanet y en las gacetas de SIGA del IMPI. Junta los antecedentes, los compara por escritura y por sonido y entrega un dictamen de riesgo con recomendaciones, que se descarga en PDF. Si la marca lleva diseño, busca también los logotipos parecidos. El plan gratuito incluye ${lim.viabilidad.limite}.`]
+        `Escribes la marca y sus clases de Niza y la app busca a la vez en Marcanet 2.0 del IMPI, por nombre y por fonética, y en las gacetas de SIGA. Junta los antecedentes, los compara por escritura y por sonido y entrega un dictamen de riesgo con recomendaciones, que se descarga en PDF. Si la marca lleva diseño, busca también los logotipos parecidos. El plan gratuito incluye ${lim.viabilidad.limite}.`]
 ];
 
 function paginaInicio(cat, pjf, lim, planes) {
@@ -335,7 +335,7 @@ function paginaInicio(cat, pjf, lim, planes) {
         ['📅', 'Agenda de audiencias y pendientes', 'Calendario con los días inhábiles del TSJ, pendientes con fecha límite y vista rápida de tu día.'],
         ['🧮', 'Calculadora de finiquito y liquidación', 'Finiquito, liquidación, 20 días, prima de antigüedad, salarios vencidos e ISR, con su artículo de la LFT.', '/calculadora-finiquito-liquidacion/'],
         ['🎤', 'Asistente de voz', '"Agenda audiencia del 120/2026 el martes a las 10." Díctale y listo.'],
-        ['🧭', 'Estudio de viabilidad de marca', 'MARCia, Marcanet y SIGA del IMPI en una sola búsqueda, también por logotipo: antecedentes parecidos por clase de Niza y un dictamen de riesgo en PDF.', '/estudio-viabilidad-marca-impi/'],
+        ['🧭', 'Estudio de viabilidad de marca', 'Marcanet 2.0 y SIGA del IMPI en una sola búsqueda, también por logotipo: antecedentes parecidos por clase de Niza y un dictamen de riesgo en PDF.', '/estudio-viabilidad-marca-impi/'],
         ['🔰', 'Marcas, logotipos y cartera', 'Busca marcas por similitud, fonética, expediente, titular o logotipo; lleva la cartera de tus clientes con sus plazos de declaración de uso y renovación, y vigila las gacetas.'],
         ['📅', 'Plazos de una marca', 'Calcula cuándo declarar el uso de una marca a los tres años y cuándo renovarla, con su periodo de gracia, según la LFPPI.', RUTA_PLAZOS_MARCA],
         ['📊', 'Estadísticas del despacho', 'Asuntos activos y cerrados, tiempos, resultados, clientes y responsables, con gráficas por periodo.'],
@@ -947,15 +947,15 @@ const PREGUNTAS_VIABILIDAD = (lim, planes) => [
     ['¿Qué es un estudio de viabilidad de marca?',
         'Es la búsqueda de antecedentes que se hace antes de solicitar el registro de una marca en el IMPI: marcas idénticas o parecidas, por escritura o por sonido, en la misma clase de Niza o en clases relacionadas, que podrían impedir el registro.'],
     ['¿En qué bases del IMPI busca?',
-        'En MARCia (el buscador de similitud del IMPI), en la búsqueda fonética oficial de Marcanet, clase por clase, y en las gacetas de SIGA, donde aparecen solicitudes recién publicadas, renovaciones y caducidades.'],
+        'En Marcanet 2.0, el buscador que el IMPI puso en lugar de Marcanet y MARCia: su búsqueda fonética, clase por clase, y la búsqueda por nombre; y en las gacetas de SIGA, donde aparecen solicitudes recién publicadas, renovaciones y caducidades.'],
     ['¿Qué entrega el estudio?',
         'Una sola lista de antecedentes sin repetidos, cada uno con su parecido por escritura y fonético, su clase, su vigencia y su titular; una clasificación del riesgo y un dictamen con observaciones y recomendaciones. Se descarga en PDF con membrete, se copia, se imprime o se exporta a CSV.'],
     ['¿Puedo buscar una marca por su logotipo?',
-        'Sí. En la búsqueda de MARCia puedes elegir, arrastrar o pegar la imagen, sola o con un nombre, y el estudio de viabilidad de una marca mixta, figurativa o tridimensional puede incluir su logotipo. MARCia ordena los resultados del más parecido al menos parecido, pero no dice cuánto se parecen: por eso la app los lista aparte, sin calificarlos, para revisarlos a ojo. Según la fecha de indexación que publica MARCia, su búsqueda por imagen podría no incluir las solicitudes más recientes: conviene complementarla con la búsqueda por nombre y por códigos de Viena.'],
+        'Sí. En la pestaña Marcas puedes elegir, arrastrar o pegar la imagen y limitar las clases, y el estudio de viabilidad de una marca mixta, figurativa o tridimensional puede incluir su logotipo. La búsqueda figurativa de Marcanet 2.0 ordena los resultados del más parecido al menos parecido, pero no dice cuánto se parecen: por eso la app los lista aparte, sin calificarlos, para revisarlos a ojo. Conviene complementarla con la búsqueda por nombre y por códigos de Viena.'],
     ['¿Puedo llevar las marcas de mis clientes?',
-        'Sí. La cartera de marcas guarda las marcas de cada cliente con su expediente, registro, clases, titular y estatus, y calcula los plazos de declaración de uso (a los tres años del registro) y de renovación, con sus seis meses de gracia. Cada plazo se puede pasar a tus pendientes, el estatus se actualiza desde MARCia y Marcanet, y el reporte por cliente sale en PDF o CSV.'],
+        'Sí. La cartera de marcas guarda las marcas de cada cliente con su expediente, registro, clases, titular y estatus, y calcula los plazos de declaración de uso (a los tres años del registro) y de renovación, con sus seis meses de gracia. Cada plazo se puede pasar a tus pendientes, el estatus se actualiza desde Marcanet 2.0, y el reporte por cliente sale en PDF o CSV.'],
     ['¿Cuántos estudios puedo hacer gratis?',
-        `El plan gratuito incluye ${lim.viabilidad.limite} estudios de viabilidad y ${lim.busqueda.limite} búsquedas al mes en MARCia, SIGA y Marcanet. Con Premium no hay límite: ${textoPlanes(planes)}.`],
+        `El plan gratuito incluye ${lim.viabilidad.limite} estudios de viabilidad y ${lim.busqueda.limite} búsquedas al mes en Marcanet 2.0 y SIGA. Con Premium no hay límite: ${textoPlanes(planes)}.`],
     ['¿Sustituye la opinión de un abogado?',
         'No. ' + AVISO_VIABILIDAD + ' Los umbrales de la herramienta son orientativos y la decisión final es del IMPI.']
 ];
@@ -965,7 +965,7 @@ function paginaViabilidad(lim, planes) {
     return cabeza({
         ruta: '/estudio-viabilidad-marca-impi/',
         tituloPagina: 'Estudio de viabilidad de marca en el IMPI | Quintana Roo',
-        descripcion: 'Busca a la vez en MARCia, Marcanet y SIGA del IMPI, también por logotipo: antecedentes parecidos por clase de Niza y un dictamen de riesgo en PDF.',
+        descripcion: 'Busca a la vez en Marcanet 2.0 y SIGA del IMPI, también por logotipo: antecedentes parecidos por clase de Niza y un dictamen de riesgo en PDF.',
         jsonld: [
             {
                 '@context': 'https://schema.org',
@@ -980,7 +980,7 @@ function paginaViabilidad(lim, planes) {
                     ...planes.map(p => ({ '@type': 'Offer', name: `Premium ${p.nombre}`, price: String(p.precio), priceCurrency: 'MXN', description: 'Estudios de viabilidad sin límite' }))
                 ],
                 publisher: organizacion,
-                description: 'Búsqueda de antecedentes en MARCia, Marcanet y SIGA del IMPI, también por logotipo; comparación por escritura y fonética por clase de Niza, dictamen de riesgo en PDF y cartera de marcas con plazos de declaración de uso y renovación.'
+                description: 'Búsqueda de antecedentes en Marcanet 2.0 y SIGA del IMPI, también por logotipo; comparación por escritura y fonética por clase de Niza, dictamen de riesgo en PDF y cartera de marcas con plazos de declaración de uso y renovación.'
             },
             migas({ nombre: 'Estudio de viabilidad de marca', ruta: '/estudio-viabilidad-marca-impi/' }),
             faq(preguntas)
@@ -990,7 +990,7 @@ function paginaViabilidad(lim, planes) {
             <div class="sitio-ancho">
                 <nav class="sitio-migas" aria-label="Ruta"><a href="/">Inicio</a> › Estudio de viabilidad de marca</nav>
                 <h1>Estudio de viabilidad de marca en el IMPI</h1>
-                <p class="sitio-lead">Escribe la marca y sus clases: la app busca a la vez en MARCia, Marcanet y SIGA, junta los antecedentes parecidos y te da un dictamen de riesgo, en PDF, antes de presentar la solicitud. Si la marca lleva diseño, busca también su logotipo.</p>
+                <p class="sitio-lead">Escribe la marca y sus clases: la app busca a la vez en Marcanet 2.0 y SIGA, junta los antecedentes parecidos y te da un dictamen de riesgo, en PDF, antes de presentar la solicitud. Si la marca lleva diseño, busca también su logotipo.</p>
                 <div class="sitio-hero-botones">
                     <a class="btn btn-primary btn-lg" href="${APP}?tour=1#impi">Hacer un estudio gratis →</a>
                 </div>
@@ -1002,12 +1002,11 @@ function paginaViabilidad(lim, planes) {
             <div class="sitio-ancho">
                 <h2>Tres fuentes del IMPI, un solo dictamen</h2>
                 <ul class="sitio-lista">
-                    <li><strong>MARCia:</strong> marcas idénticas y parecidas en todas las clases, con el motor de similitud del IMPI, contadas clase por clase.</li>
-                    <li><strong>Marcanet:</strong> la búsqueda fonética oficial, clase por clase.</li>
+                    <li><strong>Marcanet 2.0:</strong> la búsqueda fonética oficial del IMPI, clase por clase, con las marcas idénticas y parecidas. Sustituye a Marcanet y MARCia, que el IMPI retira el 31 de diciembre de 2026.</li>
                     <li><strong>SIGA:</strong> lo publicado en las gacetas, incluidas solicitudes recientes que todavía pueden no verse en las otras.</li>
                 </ul>
                 <p>Cada antecedente se compara con tu propuesta por escritura y por cómo suena en español, por clase de Niza (la misma o una relacionada), por vigencia y por titular. Con eso se clasifica el riesgo y se arma el dictamen con observaciones y recomendaciones.</p>
-                <p><strong>Con logotipo:</strong> si la marca es mixta, figurativa o tridimensional, el estudio busca también su imagen en MARCia, clase por clase. MARCia ordena del más parecido al menos parecido sin medir cuánto se parecen, así que esos logotipos se listan aparte, con su imagen, para revisarlos a ojo; no cuentan en el dictamen.</p>
+                <p><strong>Con logotipo:</strong> si la marca es mixta, figurativa o tridimensional, el estudio busca también su imagen en Marcanet 2.0, en tus clases. Marcanet 2.0 ordena del más parecido al menos parecido sin medir cuánto se parecen, así que esos logotipos se listan aparte, con su imagen, para revisarlos a ojo; no cuentan en el dictamen.</p>
             </div>
         </section>
 
@@ -1015,7 +1014,7 @@ function paginaViabilidad(lim, planes) {
             <div class="sitio-ancho">
                 <h2>Más herramientas del IMPI en la app</h2>
                 <ul class="sitio-lista">
-                    <li><strong>Búsqueda en MARCia, SIGA y Marcanet</strong> por denominación, fonética, expediente, registro, titular o logotipo, o en las tres a la vez.</li>
+                    <li><strong>Búsqueda en Marcanet 2.0 y SIGA</strong> por denominación, fonética, expediente, registro, titular o logotipo, o en las tres a la vez.</li>
                     <li><strong>Cartera de marcas:</strong> las marcas de cada cliente con sus plazos de declaración de uso y renovación, avisos en tus pendientes y reporte en PDF. <a href="${RUTA_PLAZOS_MARCA}">Calcula los plazos de una marca</a>.</li>
                     <li><strong>Reportes en PDF</strong> con membrete, listos para entregar, con las reservas del caso.</li>
                     <li><strong>Vigilancia de marcas:</strong> guarda búsquedas y recibe avisos cuando aparezcan publicaciones nuevas en las gacetas.</li>
@@ -1091,7 +1090,7 @@ function paginaPlazosMarca(whatsapp) {
                     <div class="pm-campos">
                         <label for="pm-concesion">Otorgamiento del registro <small>(fecha de concesión)</small><input type="date" id="pm-concesion"></label>
                         <label for="pm-presentacion">Presentación de la solicitud <small>(opcional)</small><input type="date" id="pm-presentacion"></label>
-                        <label for="pm-vigencia">Fin de la vigencia <small>(opcional: viene en el título y en Marcanet)</small><input type="date" id="pm-vigencia"></label>
+                        <label for="pm-vigencia">Fin de la vigencia <small>(opcional: viene en el título y en Marcanet 2.0)</small><input type="date" id="pm-vigencia"></label>
                     </div>
                 </form>
                 <div id="pm-resultado" class="pm-resultado" aria-live="polite">
@@ -1100,7 +1099,7 @@ function paginaPlazosMarca(whatsapp) {
                 <div class="pm-acciones">
                     <a class="btn btn-primary" href="${APP}?tour=1#impi">📁 Llévala en la cartera de marcas: avisos y pendientes (gratis hasta ${limiteMarcas()} marcas)</a>
                 </div>
-                <p class="sitio-aviso">⚠️ Es un cálculo de apoyo, con reservas: confírmalo en el título de registro, en el expediente (Marcanet) y con un especialista en propiedad industrial antes de decidir. Los días inhábiles del IMPI pueden mover el inicio o el fin de un plazo. No es una opinión jurídica. Empírica Legal Lab presta el servicio de esta herramienta; si un tercero te presenta este cálculo, Empírica Legal Lab no lo emitió ni lo revisó.</p>
+                <p class="sitio-aviso">⚠️ Es un cálculo de apoyo, con reservas: confírmalo en el título de registro, en el expediente (Marcanet 2.0) y con un especialista en propiedad industrial antes de decidir. Los días inhábiles del IMPI pueden mover el inicio o el fin de un plazo. No es una opinión jurídica. Empírica Legal Lab presta el servicio de esta herramienta; si un tercero te presenta este cálculo, Empírica Legal Lab no lo emitió ni lo revisó.</p>
             </div>
         </section>
 

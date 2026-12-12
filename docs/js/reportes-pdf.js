@@ -386,8 +386,14 @@
         let n = 0;
 
         const L = rep.logotipo || null;
-        contenido.push(parrafo('Se buscó la denominación en los sistemas del Instituto Mexicano de la Propiedad Industrial (MARCia, con marcas idénticas y parecidas; Marcanet, con la búsqueda fonética, y la Gaceta de la Propiedad Industrial, por medio de SIGA), y cada antecedente se comparó con la propuesta por su escritura y su pronunciación en español, su clase, su vigencia y su titular.' +
-            (L ? ' El logotipo se buscó aparte, con la búsqueda por imagen de MARCia.' : '') +
+        // Los estudios de antes del 31-dic-2026 se hicieron con MARCia y el Marcanet anterior.
+        const conMARCia = (rep.fuentes || []).some(f => f.nombre === 'MARCia');
+        const buscadorImagen = conMARCia ? 'MARCia' : 'Marcanet 2.0';
+        contenido.push(parrafo('Se buscó la denominación en los sistemas del Instituto Mexicano de la Propiedad Industrial (' +
+            (conMARCia ? 'MARCia, con marcas idénticas y parecidas; Marcanet, con la búsqueda fonética,'
+                : 'Marcanet 2.0, con la búsqueda fonética, la de marcas que contienen la denominación y la de cada palabra distintiva,') +
+            ' y la Gaceta de la Propiedad Industrial, por medio de SIGA), y cada antecedente se comparó con la propuesta por su escritura y su pronunciación en español, su clase, su vigencia y su titular.' +
+            (L ? ' El logotipo se buscó aparte, con la búsqueda por imagen de ' + buscadorImagen + '.' : '') +
             ' Este documento resume lo encontrado. Sus resultados son orientativos y tienen las reservas que se indican en el aviso del final.'));
 
         // ---- Resultado ----
@@ -437,11 +443,11 @@
         if (L) {
             contenido.push(seccion(++n, 'Logotipos parecidos'));
             if (!L.ok) {
-                contenido.push(parrafo('La búsqueda del logotipo por imagen en MARCia no respondió' + (L.error ? ' (' + texto(L.error) + ')' : '') + '. Conviene repetirla antes de decidir sobre el diseño.'));
+                contenido.push(parrafo('La búsqueda del logotipo por imagen en ' + buscadorImagen + ' no respondió' + (L.error ? ' (' + texto(L.error) + ')' : '') + '. Conviene repetirla antes de decidir sobre el diseño.'));
             } else {
                 const indice = typeof V.avisoIndiceLogotipo === 'function' ? ' ' + V.avisoIndiceLogotipo(L) : '';
-                const intro = parrafo('Se buscó el logotipo en MARCia con su búsqueda por imagen, en ' + (clases.length === 1 ? 'la clase ' : 'las clases ') + enLista(clases) +
-                    '. MARCia ordena los resultados del más parecido al menos parecido, pero no mide cuánto se parecen: estos logotipos no se califican ni cuentan en el resultado del estudio, y deben revisarse a ojo. La columna «Lugar» es el que les dio MARCia en su clase.' + indice, { margin: [0, 0, 0, 0] });
+                const intro = parrafo('Se buscó el logotipo en ' + buscadorImagen + ' con su búsqueda por imagen, en ' + (clases.length === 1 ? 'la clase ' : 'las clases ') + enLista(clases) +
+                    '. ' + buscadorImagen + ' ordena los resultados del más parecido al menos parecido, pero eso no dice si se confunden: estos logotipos no se califican ni cuentan en el resultado del estudio, y deben revisarse a ojo. La columna «Lugar» es el que les dio ' + buscadorImagen + ' en su clase.' + indice, { margin: [0, 0, 0, 0] });
                 contenido.push(L.miniatura
                     ? { columns: [{ width: 76, stack: [{ image: L.miniatura, fit: [68, 68] }, { text: 'Logotipo buscado', font: 'Inter', fontSize: 7.5, color: COLOR.pie, margin: [0, 3, 0, 0] }] }, { width: '*', stack: [intro] }], columnGap: 12, margin: [0, 0, 0, 10] }
                     : Object.assign(intro, { margin: [0, 0, 0, 10] }));
@@ -465,7 +471,7 @@
                         contenido.push(parrafo('Además, ' + resto + ' logotipo' + (resto === 1 ? '' : 's') + ' de lugares posteriores no se detalla' + (resto === 1 ? '' : 'n') + ' aquí.', { fontSize: 10.5, margin: [0, 6, 0, 8] }));
                     }
                 } else {
-                    contenido.push(parrafo('MARCia no devolvió logotipos en las clases del estudio.'));
+                    contenido.push(parrafo(buscadorImagen + ' no devolvió logotipos en las clases del estudio.'));
                 }
             }
         }
@@ -494,11 +500,11 @@
             negrita: f.nombre + ':',
             texto: f.ok ? f.total + ' resultados revisados.' : f.parcial ? f.total + ' resultados revisados; respondió a medias (' + texto(f.error) + ').' : 'no respondió' + (f.error ? ' (' + texto(f.error) + ')' : '') + '.'
         }));
-        if (rep.fichas && rep.fichas.pedidas) fuentes.push({ negrita: 'Fichas de Marcanet:', texto: rep.fichas.leidas + ' de ' + rep.fichas.pedidas + ' consultadas (estatus y vigencia).' });
+        if (rep.fichas && rep.fichas.pedidas) fuentes.push({ negrita: 'Fichas de Marcanet:', texto: rep.fichas.leidas + ' de ' + rep.fichas.pedidas + ' consultadas (' + ((rep.fuentes || []).some(f => f.nombre === 'MARCia') ? 'estatus y vigencia' : 'clase y productos') + ').' });
         if (rep.fichasMARCia && rep.fichasMARCia.pedidas) fuentes.push({ negrita: 'Fichas de MARCia:', texto: rep.fichasMARCia.leidas + ' de ' + rep.fichasMARCia.pedidas + ' consultadas (clase y productos).' });
         fuentes.push({ negrita: 'Fecha de corte:', texto: 'la consulta se hizo el ' + fechaLarga(rep.fecha) + (horaDe(rep.fecha) ? ' a las ' + horaDe(rep.fecha) : '') + '. Lo que se presente o publique después no está considerado.' });
         if (L) {
-            fuentes.push({ negrita: 'Búsqueda por imagen (MARCia):', texto: L.ok
+            fuentes.push({ negrita: 'Búsqueda por imagen (' + buscadorImagen + '):', texto: L.ok
                 ? L.marcas.length + ' logotipo' + (L.marcas.length === 1 ? '' : 's') + ' entre los primeros ' + (V.LOGO_POR_CLASE || 12) + ' de cada clase del estudio.'
                 : 'no respondió' + (L.error ? ' (' + texto(L.error) + ')' : '') + '.' });
         }
@@ -510,7 +516,7 @@
         contenido.push(vinetas(fuentes));
 
         contenido.push(aviso('Aviso importante', puntosDeAviso([
-            { negrita: AVISO_FUENTES, texto: 'Este estudio se generó automáticamente a partir de consultas a sistemas públicos del IMPI (MARCia, Marcanet y SIGA), que pueden estar incompletos, desactualizados o fallar, y que pueden no mostrar solicitudes recientes o aún no publicadas. El parecido y el riesgo se estiman con criterios aproximados que no sustituyen el examen que hace el IMPI ni el criterio de un especialista.' }
+            { negrita: AVISO_FUENTES, texto: 'Este estudio se generó automáticamente a partir de consultas a sistemas públicos del IMPI (' + (conMARCia ? 'MARCia, Marcanet y SIGA' : 'Marcanet 2.0 y SIGA') + '), que pueden estar incompletos, desactualizados o fallar, y que pueden no mostrar solicitudes recientes o aún no publicadas. El parecido y el riesgo se estiman con criterios aproximados que no sustituyen el examen que hace el IMPI ni el criterio de un especialista.' }
         ])));
 
         const asunto = [

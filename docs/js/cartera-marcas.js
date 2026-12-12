@@ -4,9 +4,11 @@
  *
  * Cada marca guarda lo que identifica su trámite: denominación, expediente,
  * registro, clases, titular, cliente, estatus y fechas de presentación,
- * concesión y vigencia. Se da de alta a mano o desde una ficha de MARCia o de
- * Marcanet, y su estatus se puede volver a consultar en el IMPI con las
- * fichas de MARCia y Marcanet, que no gastan búsquedas del plan.
+ * concesión y vigencia. Se da de alta a mano o desde una ficha de Marcanet
+ * 2.0, y su estatus se puede volver a consultar en el IMPI con las consultas
+ * de estatus y de ficha de Marcanet 2.0, que no gastan búsquedas del plan.
+ * (Las funciones de MARCia y del Marcanet anterior se quedan para leer lo que
+ * se guardó con ellos.)
  *
  * Con esas fechas se calculan dos plazos, como ayuda y no como cómputo
  * oficial (revisado contra el texto vigente de la LFPPI, última reforma DOF
@@ -563,6 +565,54 @@
         };
     }
 
+    /** La clave de Marcanet 2.0 («tipo-año-expediente») de una marca, o null. */
+    function claveMcn2De(v) {
+        const m = /^(\d{1,2})-(\d{4})-(\d{1,8})$/.exec(texto(v));
+        return m ? { t: +m[1], a: +m[2], e: +m[3] } : null;
+    }
+
+    const TIPO_DE_MARCA = [[/MIXTA/, 'mixta'], [/NOMINATIVA/, 'nominativa'], [/TRIDIMENSIONAL/, 'tridimensional'], [/DISE|INNOMINADA|FIGURATIVA/, 'figurativa']];
+
+    /**
+     * Un expediente de Marcanet 2.0: lo de su búsqueda o estatus (`r`) y su
+     * ficha (`ficha`, si se pidió). El estatus se lee como en el estudio de
+     * viabilidad (VIABILIDAD.estadoMcn2): «REGISTRADA, vigente hasta…»,
+     * «CONCLUIDA SIN REGISTRO», «EN TRÁMITE». Las fechas quedan en ISO.
+     */
+    function desdeMcn2(r, ficha, ahora, leerEstado) {
+        const x = {};
+        for (const fuente of [ficha, r]) {
+            if (!fuente) continue;
+            for (const [k, v] of Object.entries(fuente)) if (v != null && v !== '' && !(Array.isArray(v) && !v.length)) x[k] = v;
+        }
+        const lee = typeof leerEstado === 'function' ? leerEstado
+            : (global.VIABILIDAD && typeof global.VIABILIDAD.estadoMcn2 === 'function' ? global.VIABILIDAD.estadoMcn2 : null);
+        const estado = lee ? lee({ registro: x.registro, vigencia: x.vigencia, estatus: x.estatus == null ? null : x.estatus }, ahora != null ? ahora : Date.now()) : null;
+        const tipoMarca = normal(x.tipoMarca);
+        const tipo = (TIPO_DE_MARCA.find(([re]) => re.test(tipoMarca)) || [])[1] || (tipoMarca ? 'otra' : '');
+        const deProductos = lista(x.productos).map(p => p && p.clase);
+        const clave = Number(x.e) > 0 ? [Number(x.t) || 1, Number(x.a) || 0, Number(x.e)].join('-') : '';
+        let imagen = /^https:\/\/[a-z0-9]+\.cloudfront\.net\//i.test(texto(x.imagen)) ? texto(x.imagen) : '';
+        if (!imagen && clave && tipo && tipo !== 'nominativa') {
+            imagen = 'https://marcanet2.impi.gob.mx/ApiBusquedaMarcas/api/Logo?Type=' + (Number(x.t) || 1) + '&Year=' + Number(x.a) + '&Number=' + Number(x.e);
+        }
+        return {
+            denominacion: texto(x.denominacion),
+            expediente: Number(x.e) > 0 ? String(x.e) : '',
+            registro: Number(x.registro) > 0 ? String(x.registro) : '',
+            titular: lista(x.titulares).map(nombreDeTitular).filter(Boolean).join('; '),
+            clases: deProductos.length ? deProductos : clasesDe(x.clases),
+            tipo,
+            estatus: estado ? estado.estado : texto(x.estatus).toUpperCase(),
+            fechaPresentacion: texto(x.presentacion),
+            fechaConcesion: texto(x.registroFecha),
+            vigencia: texto(x.vigencia),
+            markId: clave,
+            imagen,
+            fuente: 'Marcanet 2.0'
+        };
+    }
+
     /**
      * Junta lo de MARCia y lo de Marcanet: Marcanet manda en el estatus y la
      * vigencia; MARCia, en lo demás. Lo vacío no cuenta.
@@ -603,7 +653,7 @@
         CLAVE_CONFIG, INICIO_LFPPI, DECLARACION_USO_DESDE, LIMITE_GRATIS, CAMPOS, TIPOS, ESTADOS, baseDeVigencia, cupoDeMarcas, enlaceServicio, DIAS_AVISO_PLAZOS, plazosSinPendiente,
         fecha, sumarMeses, sumarDias, diasEntre, hoyTexto, clasesDe, limpiar, nueva, cambiar, fusionar, activas, buscarMisma,
         situacion, plazosDe, plazosVigentes, proximoPlazo, textoPlazo, numeros, resumen, ordenar, datosParaReporte, csv,
-        desdeResultadoMARCia, desdeFichaMARCia, desdeFichaMarcanet, combinar, revisar, imagenDeMARCia
+        desdeResultadoMARCia, desdeFichaMARCia, desdeFichaMarcanet, combinar, revisar, imagenDeMARCia, desdeMcn2, claveMcn2De
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = Motor;
     global.CARTERA_MARCAS = Motor;
@@ -823,7 +873,7 @@
 
         const marcas = filtradas(hoy);
         if (!activas(ultimas).length) {
-            cont.innerHTML = '<div class="cm-vacio"><p><strong>Tu cartera está vacía.</strong></p><p>Agrega una marca a mano o ábrela en MARCia o Marcanet y pulsa «➕ Cartera».</p></div>';
+            cont.innerHTML = '<div class="cm-vacio"><p><strong>Tu cartera está vacía.</strong></p><p>Agrega una marca a mano o ábrela en la búsqueda de marcas (Marcanet 2.0) y pulsa «➕ Cartera».</p></div>';
             return;
         }
         if (!marcas.length) {
@@ -988,7 +1038,7 @@
         }
     }
 
-    /** Abre el formulario con lo de una ficha de MARCia o Marcanet (botón «➕ Cartera»). */
+    /** Abre el formulario con lo de una ficha de Marcanet 2.0 (botón «➕ Cartera»). */
     async function agregarDesde(datos) {
         try { ultimas = await leer(); } catch (e) { /* sin base */ }
         const misma = buscarMisma(ultimas, limpiar(datos));
@@ -1009,36 +1059,33 @@
 
     // ---- Consultar el IMPI ----
 
-    async function fichaCompleta(cuerpo) {
-        return global.proxyFetch('/marcanet/full-detail', { method: 'POST', body: JSON.stringify(cuerpo) });
-    }
+    const pedirMcn2 = (ruta, cuerpo) => global.proxyFetch(ruta, { method: 'POST', body: JSON.stringify(cuerpo) });
 
-    const leerDetalleMarcanet = () => (global.VIABILIDAD && global.VIABILIDAD.leerDetalleMarcanet) || null;
-
-    /** Lo que dice el IMPI hoy de una marca: la ficha de MARCia (si se conoce) y la de Marcanet. */
+    /**
+     * Lo que dice el IMPI hoy de una marca, en Marcanet 2.0: su estatus y
+     * vigencia y su ficha. Ninguna de estas consultas gasta búsquedas. La
+     * clave guardada se usa si es del mismo expediente que el capturado; si
+     * no (o la marca viene de MARCia), se busca por el número.
+     */
     async function consultarIMPI(m) {
         if (typeof global.proxyFetch !== 'function') throw new Error('la consulta al IMPI no está disponible');
         const exp = digitos(m.expediente), reg = digitos(m.registro);
-        let deMARCia = null;
-        if (m.markId && typeof global.obtenerMarcaEnSegundoPlano === 'function') {
-            const pedir = () => global.obtenerMarcaEnSegundoPlano(m.markId);
-            const data = typeof global.conUnReintentoDeSesion === 'function' ? await global.conUnReintentoDeSesion(pedir) : await pedir();
-            deMARCia = desdeFichaMARCia(data);
+        let clave = claveMcn2De(m.markId);
+        if (clave && exp && String(clave.e) !== String(Number(exp))) clave = null;
+        if (!clave) {
+            if (!exp && !reg) throw new Error('hace falta el expediente o el registro');
+            const data = await pedirMcn2('/marcanet2/numero', exp ? { expediente: exp } : { registro: reg });
+            const l = (data && data.results) || [];
+            const r = l.find(x => reg && String(x.registro) === String(Number(reg))) || l.find(x => Number(x.t) === 1) || l[0];
+            if (!r) throw new Error('Marcanet 2.0 no tiene ese ' + (exp ? 'expediente' : 'registro'));
+            clave = { t: r.t, a: r.a, e: r.e };
         }
-        const numero = digitos(deMARCia && deMARCia.expediente) || exp;
-        if (!numero && !reg) {
-            if (deMARCia) return combinar(deMARCia, null);
-            throw new Error('hace falta el expediente o el registro');
-        }
-        let completa = null;
-        try {
-            completa = await fichaCompleta(numero ? { expediente: numero } : { registro: reg });
-        } catch (e) {
-            if (!deMARCia) throw e;
-        }
-        if (completa && completa.marcia && !deMARCia) deMARCia = desdeFichaMARCia(completa.marcia);
-        const deMarcanet = completa && completa.detail ? desdeFichaMarcanet(completa.detail, Date.now(), leerDetalleMarcanet()) : null;
-        return combinar(deMARCia, deMarcanet);
+        const [det, ficha] = await Promise.all([
+            pedirMcn2('/marcanet2/detalles', { claves: [clave] }).then(d => ((d && d.results) || [])[0] || null, () => null),
+            pedirMcn2('/marcanet2/expediente', clave).then(d => (d && d.expediente) || null, () => null)
+        ]);
+        if (!det && !ficha) throw new Error('Marcanet 2.0 no respondió');
+        return desdeMcn2(Object.assign({}, clave, det), ficha, Date.now());
     }
 
     async function revisarUna(m, conAviso) {

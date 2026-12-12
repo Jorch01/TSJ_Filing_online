@@ -5,7 +5,7 @@
  *
  *   node herramientas/monitor-integraciones.js
  *   node herramientas/monitor-integraciones.js --json salida.json --markdown informe.md
- *   node herramientas/monitor-integraciones.js --solo marcia-busqueda,siga-areas
+ *   node herramientas/monitor-integraciones.js --solo marcanet2-busqueda,siga-areas
  *   node herramientas/monitor-integraciones.js --lista
  *
  * Salida 0: nada falló (puede haber pruebas omitidas o avisos).
@@ -60,7 +60,9 @@ const CONSULTAS = {
     // Mismo tribunal; el Worker revisa listas de sesión de SISE para él.
     sesiones: '462:1/2000',
     marca: 'COCA COLA',
-    clase: ''
+    clase: '',
+    // Marcanet 2.0 por número: lo que se prueba es que responde, no que exista.
+    expedienteMarca: '1'
 };
 
 const UNIDADES_LABORALES = ['20', '23', '27', '29', '33', '35'];
@@ -122,7 +124,7 @@ async function pedir(ctx, url, opciones) {
     return { status: r.status, headers: r.headers, texto, json: leerJson(texto) };
 }
 
-/** Llamada al Worker. `sesion` es el token X-IMPI-Session de MARCia. */
+/** Llamada al Worker. `sesion` es el token X-IMPI-Session (lo usaba MARCia). */
 async function worker(ctx, ruta, o) {
     const op = o || {};
     const cabeceras = { 'Accept': 'application/json', 'X-IMPI-Client': 'monitor-integraciones' };
@@ -225,7 +227,7 @@ async function workerSalud(ctx) {
     if (r.status !== 200 || !r.json) throw new Falla('/health del Worker respondió HTTP ' + r.status + (r.json ? '' : ' sin JSON'));
     const h = r.json;
     if (h.status !== 'ok') throw new Falla('/health del Worker no dice status "ok"');
-    const faltan = ['marcia', 'siga', 'marcanet', 'sesiones'].filter(s => !(h.services || []).includes(s));
+    const faltan = ['siga', 'marcanet2', 'sesiones'].filter(s => !(h.services || []).includes(s));
     if (faltan.length) throw new Falla('El Worker publicado no ofrece: ' + faltan.join(', ') + ' (versión vieja)');
     if (h.cuotas !== true) {
         throw new Falla('Las cuotas del Worker están INACTIVAS: se perdió el KV CUOTAS o el secreto CUOTA_SECRETO, ' +
@@ -284,30 +286,6 @@ async function licenciaPremium(ctx) {
     return 'el Worker reconoce la licencia Premium y entrega el pase';
 }
 
-async function sesionMarcia(ctx) {
-    const r = await worker(ctx, '/marcia/csrf');
-    if (!r.json.csrf || !r.json.sessionActive) throw new Falla('/marcia/csrf no devolvió token CSRF ni sesión activa');
-    if (!r.sesion) throw new Falla('/marcia/csrf no devolvió la cabecera X-IMPI-Session');
-    return 'sesión CSRF de MARCia creada';
-}
-
-async function busquedaMarcia(ctx) {
-    const sesion0 = await worker(ctx, '/marcia/csrf');
-    const registro = await worker(ctx, '/marcia/search', {
-        sesion: sesion0.sesion, conPase: true,
-        cuerpo: { _type: 'Search$Quick', query: CONSULTAS.marca, images: [] }
-    });
-    if (!registro.json.id) throw new Falla('MARCia no devolvió el id de la búsqueda: ' + limpiar(registro.texto, ctx.secretos));
-    const resultados = await worker(ctx, '/marcia/results', {
-        sesion: registro.sesion,
-        cuerpo: { searchId: registro.json.id, pageSize: 10, pageNumber: 0, statusFilter: [], viennaCodeFilter: [], niceClassFilter: [] }
-    });
-    const d = resultados.json;
-    if (!Array.isArray(d.resultPage)) throw new Falla('MARCia ya no devuelve resultPage (cambió el formato de resultados)');
-    if (!(d.totalResults > 0) || d.resultPage.length === 0) throw new Falla('MARCia no encontró nada para una marca famosa: ' + (d.totalResults || 0) + ' resultados');
-    return d.totalResults + ' resultados para una marca conocida';
-}
-
 async function areasSiga(ctx) {
     const r = await worker(ctx, '/siga/areas');
     const d = r.json;
@@ -328,20 +306,24 @@ async function busquedaSiga(ctx) {
     return d.data.length + ' fichas para una marca conocida';
 }
 
-async function sesionMarcanet(ctx) {
-    const r = await worker(ctx, '/marcanet/session', { timeoutMs: 90000 });
-    if (!r.json.sessionActive) throw new Falla('Marcanet no abrió sesión');
-    return 'sesión de Marcanet abierta';
+// MARCia y el Marcanet anterior se retiran el 31-dic-2026: la app ya solo usa
+// Marcanet 2.0 (y SIGA).
+async function numeroMarcanet2(ctx) {
+    const r = await worker(ctx, '/marcanet2/numero', { timeoutMs: 60000, cuerpo: { expediente: CONSULTAS.expedienteMarca } });
+    const d = r.json;
+    if (d.error) throw new Falla('Marcanet 2.0 respondió con error: ' + limpiar(d.error, ctx.secretos));
+    if (!Array.isArray(d.results)) throw new Falla('Marcanet 2.0 ya no devuelve la lista "results" (cambió el formato)');
+    return 'Marcanet 2.0 responde la consulta por número de expediente';
 }
 
-async function busquedaMarcanet(ctx) {
-    const r = await worker(ctx, '/marcanet/fonetica', {
+async function busquedaMarcanet2(ctx) {
+    const r = await worker(ctx, '/marcanet2/fonetica', {
         conPase: true, timeoutMs: 120000,
-        cuerpo: { denominacion: CONSULTAS.marca, clase: CONSULTAS.clase }
+        cuerpo: { denominacion: CONSULTAS.marca, clases: [], umbral: 90 }
     });
     const d = r.json;
-    if (d.isFormPage) throw new Falla('Marcanet devolvió el formulario en vez de resultados (cambió la página o la sesión)');
-    if (!Array.isArray(d.results) || d.results.length === 0) throw new Falla('Marcanet no encontró nada en la búsqueda fonética de una marca famosa');
+    if (d.error) throw new Falla('Marcanet 2.0 respondió con error: ' + limpiar(d.error, ctx.secretos));
+    if (!Array.isArray(d.results) || d.results.length === 0) throw new Falla('Marcanet 2.0 no encontró nada en la búsqueda fonética de una marca famosa');
     return d.results.length + ' resultados fonéticos para una marca conocida';
 }
 
@@ -429,12 +411,10 @@ const CHEQUEOS = [
     { id: 'licencias-api', nombre: 'Apps Script de licencias', correr: licenciasApi },
     { id: 'licencia-premium', nombre: 'Pase Premium del Worker (/cuota)', correr: licenciaPremium },
     { id: 'sesiones-sise', nombre: 'Listas de sesión de SISE (vía Worker, /api/sesiones)', requiere: 'pase', correr: sesionesSise },
-    { id: 'marcia-sesion', nombre: 'MARCia (IMPI): sesión', correr: sesionMarcia },
-    { id: 'marcia-busqueda', nombre: 'MARCia (IMPI): búsqueda', requiere: 'pase', correr: busquedaMarcia },
     { id: 'siga-areas', nombre: 'SIGA (IMPI): áreas', correr: areasSiga },
     { id: 'siga-busqueda', nombre: 'SIGA (IMPI): búsqueda', requiere: 'pase', correr: busquedaSiga },
-    { id: 'marcanet-sesion', nombre: 'Marcanet (IMPI): sesión', correr: sesionMarcanet },
-    { id: 'marcanet-busqueda', nombre: 'Marcanet (IMPI): búsqueda fonética', requiere: 'pase', correr: busquedaMarcanet },
+    { id: 'marcanet2-numero', nombre: 'Marcanet 2.0 (IMPI): consulta por número', correr: numeroMarcanet2 },
+    { id: 'marcanet2-busqueda', nombre: 'Marcanet 2.0 (IMPI): búsqueda fonética', requiere: 'pase', correr: busquedaMarcanet2 },
     { id: 'gemini', nombre: 'API de Gemini', correr: gemini }
 ];
 

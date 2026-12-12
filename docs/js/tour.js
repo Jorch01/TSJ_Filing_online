@@ -550,7 +550,7 @@
                     antes: irIMPI('viabilidad'),
                     objetivo: '.impi-tabs',
                     titulo: 'Las herramientas del IMPI, juntas',
-                    texto: 'Viabilidad junta MARCia, Marcanet y SIGA en un estudio; cada una sigue a mano en su pestaña para buscar por separado.'
+                    texto: 'Viabilidad junta Marcanet 2.0 y SIGA en un estudio; cada búsqueda sigue a mano en su pestaña para hacerla por separado.'
                 },
                 {
                     objetivo: '#vb-denominacion',
@@ -565,7 +565,7 @@
                 {
                     objetivo: '#vb-tipo',
                     titulo: '¿Lleva diseño? Agrega el logotipo',
-                    texto: 'Si la marca es mixta, figurativa o tridimensional, agrega su logotipo: el estudio busca también, por imagen, los logotipos más parecidos en tus clases. MARCia solo los ordena por parecido; revísalos a ojo.'
+                    texto: 'Si la marca es mixta, figurativa o tridimensional, agrega su logotipo: el estudio busca también, por imagen, los logotipos más parecidos en tus clases. Marcanet 2.0 solo los ordena por parecido; revísalos a ojo.'
                 },
                 {
                     objetivo: '#vb-ejecutar',
@@ -575,13 +575,13 @@
                 {
                     objetivo: '#impi-unified-query',
                     titulo: 'Una búsqueda en las tres',
-                    texto: 'Escribe una marca o un titular y busca a la vez en MARCia, Marcanet y SIGA. Las búsquedas que guardes se revisan solas y te avisan de publicaciones nuevas.'
+                    texto: 'Escribe una marca o un titular y busca a la vez en Marcanet 2.0 (por nombre y fonética) y en SIGA. Las búsquedas que guardes se revisan solas y te avisan de publicaciones nuevas.'
                 },
                 {
                     antes: irIMPI('marcia'),
                     objetivo: '#marcia-logo-elegir',
                     titulo: 'Busca por logotipo',
-                    texto: 'En MARCia también puedes buscar con la imagen: elígela, arrástrala o pégala (Ctrl+V), sola o con un nombre. Los resultados salen del más parecido al menos parecido.'
+                    texto: 'En Marcas también puedes buscar con la imagen: elígela, arrástrala o pégala (Ctrl+V) y, si quieres, limita las clases. Marcanet 2.0 los ordena del más parecido al menos parecido.'
                 },
                 {
                     antes: irIMPI('cartera'),
