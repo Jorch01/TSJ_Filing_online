@@ -61,6 +61,7 @@ jobs:
         run: |
           node --check docs/proxy/impi-proxy-worker.js
           node test_proxy_enlaces.js
+          node test_marcanet2.js
           node test_cuotas_impi.js
           node test_sesiones.js
           node test_viabilidad_sitio.js
