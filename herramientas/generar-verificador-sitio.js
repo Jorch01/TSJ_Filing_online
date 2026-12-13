@@ -30,7 +30,7 @@ const FUENTE = path.join(__dirname, '..', 'docs', 'js', 'impi-viabilidad.js');
 
 const MOTOR_INICIO = '    // ==================== MOTOR ====================';
 const MOTOR_FIN = "    if (typeof module !== 'undefined' && module.exports) module.exports = Motor;";
-const ORQ_INICIO = '    function consultaMARCia(titulo, opcion) {';
+const ORQ_INICIO = '    // ---- Consultas ----';
 const ORQ_FIN = '    function puedeReintentar() {';
 
 // Lo que no puede aparecer en las regiones extraídas: es de la interfaz o de la app.

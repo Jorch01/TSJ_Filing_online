@@ -67,7 +67,7 @@ function cargar(codigo) {
         try { generar(conDB); } catch (e) { msg = e.message; }
         verificar('y la base de datos de la app dentro del motor', /motor.*base de datos/.test(msg), msg);
         msg = '';
-        try { generar(original.replace('    function consultaMARCia(titulo, opcion) {', '    function consultaMARCiaRenombrada(titulo, opcion) {')); } catch (e) { msg = e.message; }
+        try { generar(original.replace('    // ---- Consultas ----', '    // ---- Consultas al IMPI ----')); } catch (e) { msg = e.message; }
         verificar('si cambia un marcador, lo dice', /No encontré la región/.test(msg), msg);
     }
 

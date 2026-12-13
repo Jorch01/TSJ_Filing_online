@@ -1,6 +1,10 @@
-// ==================== BÚSQUEDA IMPI (MARCia + SIGA + Marcanet) ====================
-// Integración directa con MARCia (marcas), SIGA 2.0 (gacetas) y Marcanet (expedientes) del IMPI.
-// Usa un proxy CORS (Cloudflare Worker) para bypass de CORS y manejo de sesiones.
+// ==================== BÚSQUEDA IMPI (Marcanet 2.0 + SIGA) ====================
+// Búsqueda de marcas en Marcanet 2.0 (marcanet2.impi.gob.mx), que desde el
+// 31-dic-2026 sustituye a MARCia y al Marcanet anterior, y de gacetas en SIGA.
+// Usa un proxy CORS (Cloudflare Worker): las rutas /marcanet2/* y /siga/*.
+// Las pestañas conservan sus ids internos («marcia» para la búsqueda de
+// marcas, «marcanet» para la fonética y los expedientes) porque las búsquedas
+// guardadas y la cartera los usan.
 //
 // SETUP (solo developer):
 // 1. Despliega docs/proxy/impi-proxy-worker.js en Cloudflare Workers (gratis)
@@ -18,9 +22,11 @@ var IMPI_PROXY_URL = 'https://throbbing-scene-1c2b.enlilh.workers.dev/';
 
 var marciaState = {
     searchId: null,
-    // Payload de la última búsqueda enviada a /marcia/record. Se conserva para
-    // poder re-registrar la búsqueda si la sesión del proxy se pierde.
+    // La última búsqueda, como se guarda: { _type: 'mcn2', consulta } (o
+    // { _type: 'mcn2-logo' } por logotipo, que no se guarda).
     lastPayload: null,
+    // Para pedir las otras páginas sin gastar otra búsqueda (lo firma el proxy).
+    continuar: null,
     lastError: null,
     results: [],
     totalResults: 0,
@@ -38,7 +44,6 @@ var marciaState = {
     // volver a subirlo si la sesión se pierde: { blob, url, ancho, alto,
     // subida: { width, height, autoSegmentCrop }, query }. null si fue por texto.
     busquedaLogo: null,
-    // La fecha de indexación que declara MARCia (la da /marcia/csrf).
     indexacion: null
 };
 
@@ -53,7 +58,9 @@ var sigaState = {
 
 var marcanetState = {
     searchMode: 'fonetica', // 'fonetica', 'expediente', 'registro', 'titular'
+    // Resultados compactos de Marcanet 2.0: { t, a, e, denominacion, registro, … }
     results: [],
+    total: 0,
     searching: false,
     lastError: null,
     detail: null
@@ -123,19 +130,11 @@ function obtenerClientId() {
     return impiClientId;
 }
 
-// La fonética de Marcanet a veces responde vacía en un segundo (sesión recién
-// abierta, o todavía ocupada con la búsqueda anterior). Esperando un poco casi
-// siempre se recupera: se repite una vez a los 3 segundos antes de creerle.
+// La fonética de Marcanet 2.0: las marcas que suenan parecido, de la más a la
+// menos parecida (el proxy ya reintenta si el IMPI rechaza el permiso).
 async function marcanetFonetica(denominacion, clase) {
-    var pedir = function () {
-        return proxyFetch('/marcanet/fonetica', { method: 'POST', body: JSON.stringify({ denominacion: denominacion, clase: clase }) });
-    };
-    var data = await pedir();
-    if (!data || data.isFormPage || !(data.results || []).length) {
-        await new Promise(function (r) { setTimeout(r, 3000); });
-        data = await pedir();
-    }
-    return data;
+    var clases = String(clase || '').split(/[^0-9]+/).filter(Boolean);
+    return proxyFetch('/marcanet2/fonetica', { method: 'POST', body: JSON.stringify({ denominacion: denominacion, clases: clases, umbral: 75 }) });
 }
 
 async function proxyFetch(path, options) {
@@ -190,49 +189,222 @@ function mostrarErrorProxy() {
     mostrarToast('El servicio de búsqueda IMPI no está disponible en este momento.', 'warning');
 }
 
-// ==================== MARCia: SESIÓN Y REINTENTOS ====================
-// El proxy guarda la sesión CSRF de MARCia en memoria del worker, así que puede
-// desaparecer entre peticiones (reciclado del isolate, timeout de 30 min). Sin
-// reintento, paginar o abrir un detalle falla con "No active session".
+// ==================== MARCANET 2.0: CLIENTE ====================
+// Un expediente se identifica por tipo de solicitud, año y número: la «clave»
+// «t-a-e» (p. ej. «1-1985-3572276»), que es también el id de sus resultados,
+// de las marcas vigiladas y de la cartera.
 
-function esErrorDeSesionMARCia(e) {
-    var msg = (e && e.message) || '';
-    return /no active session|HTTP 401/i.test(msg);
+var MCN2_ORIGEN = 'https://marcanet2.impi.gob.mx';
+var MCN2_LOGO = MCN2_ORIGEN + '/ApiBusquedaMarcas/api/Logo';
+var MCN2_POR_PAGINA = 50;
+
+function claveMcn2(r) {
+    return r && Number(r.e) > 0 ? [Number(r.t) || 1, Number(r.a) || 0, Number(r.e)].join('-') : '';
 }
 
-// Restablece la sesión CSRF. Si recrearBusqueda es true, vuelve a registrar la
-// última búsqueda: el searchId anterior pertenece a la sesión perdida y ya no
-// resuelve, así que hay que obtener uno nuevo antes de pedir resultados.
-async function restablecerSesionMARCia(recrearBusqueda) {
-    await proxyFetch('/marcia/csrf');
-    if (!recrearBusqueda || !marciaState.lastPayload) return;
-    // El id del logotipo subido puede no valer en la sesión nueva: se sube otra vez.
-    var conLogo = marciaState.lastPayload.images && marciaState.lastPayload.images.length;
-    if (conLogo && marciaState.busquedaLogo) {
-        var otra = await subirLogotipoMARCia(marciaState.busquedaLogo.blob);
-        marciaState.lastPayload.images = otra.images;
-        marciaState.busquedaLogo.subida = otra.subida;
+function deClaveMcn2(k) {
+    var m = /^(\d{1,2})-(\d{4})-(\d{1,8})$/.exec(String(k || '').trim());
+    return m ? { t: Number(m[1]), a: Number(m[2]), e: Number(m[3]) } : null;
+}
+
+/** «2036-07-15» → «15/07/2036»; lo demás, ''. */
+function fechaCortaMcn2(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+    return m ? m[3] + '/' + m[2] + '/' + m[1] : '';
+}
+
+/** El logotipo: la miniatura de la búsqueda por imagen o el de su expediente (no para las nominativas). */
+function urlLogoMcn2(r) {
+    if (!r) return '';
+    if (r.imagen && /^https:\/\/[a-z0-9]+\.cloudfront\.net\//i.test(r.imagen)) return r.imagen;
+    if (!(Number(r.e) > 0) || !r.tipoMarca || /NOMINATIVA/i.test(r.tipoMarca) && !/MIXTA/i.test(r.tipoMarca)) return '';
+    return MCN2_LOGO + '?Type=' + encodeURIComponent(r.t || 1) + '&Year=' + encodeURIComponent(r.a) + '&Number=' + encodeURIComponent(r.e);
+}
+
+/** El visor de documentos del expediente (ViDoc del IMPI), como lo arma Marcanet 2.0. */
+function urlVidocMcn2(r) {
+    var tipos = { 1: 'M', 2: 'N', 3: 'A', 4: 'MC', 11: 'DOI', 12: 'DO', 13: 'DCI', 14: 'DI', 15: '6TER', 16: 'MF', 17: 'MN', 20: 'DON', 21: 'IGN', 22: 'DOI', 23: 'IGI', 24: 'DN' };
+    if (!r || !(Number(r.e) > 0) || !(Number(r.a) > 1900)) return '';
+    var tipo = tipos[Number(r.t) || 1] || String(r.t);
+    var id = 'MA/' + tipo + '/' + r.a + '/' + String(r.e).padStart(7, '0');
+    return 'https://vidoc.impi.gob.mx/ViDoc/visormarcas.do?usr=VIDOC&texp=MA&tdoc=E&id=' + encodeURIComponent(id);
+}
+
+/**
+ * La situación, en corto, para la etiqueta de un resultado. Marcanet 2.0 deja
+ * «En trámite» a registros vigentes, así que manda el número de registro y su
+ * vigencia; sin registro, «Terminado» es una solicitud que acabó sin él.
+ */
+function situacionMcn2(r, ahora) {
+    var hoy = new Date(ahora || Date.now()).toISOString().slice(0, 10);
+    var est = String((r && r.estatus) || '').toLowerCase();
+    var terminado = /termin/.test(est);
+    if (r && Number(r.registro) > 0) {
+        if (r.vigencia && r.vigencia < hoy) return 'Registro vencido';
+        return terminado ? 'Terminada' : 'Registrada';
     }
-    var record = await proxyFetch('/marcia/search', {
-        method: 'POST',
-        body: JSON.stringify(marciaState.lastPayload)
+    if (terminado) return 'Concluida sin registro';
+    if (/concedid/.test(est)) return 'Concedida';
+    if (/tr[aá]mite/.test(est)) return 'En trámite';
+    return (r && r.estatus) || 'Sin estatus';
+}
+
+function claseEstatusIMPI(status) {
+    var s = String(status || '').toLowerCase();
+    if (/registrad|concedid|vigente/.test(s) && !/vencid|sin registro/.test(s)) return 'impi-status-registered';
+    if (/tr[aá]mite/.test(s)) return 'impi-status-pending';
+    return 'impi-status-cancelled';
+}
+
+/** Un resultado de Marcanet 2.0 en la forma que pintan la lista, el CSV y la cartera. */
+function aResultadoMcn2(r, ahora) {
+    var x = r || {};
+    return {
+        id: claveMcn2(x),
+        title: x.denominacion || '(sin denominación: marca de diseño)',
+        status: situacionMcn2(x, ahora),
+        images: urlLogoMcn2(x),
+        owners: Array.isArray(x.titulares) ? x.titulares : [],
+        classes: String(x.clases || '').split(/\s+/).filter(Boolean),
+        dates: { application: fechaCortaMcn2(x.presentacion), registration: fechaCortaMcn2(x.registroFecha), expiry: fechaCortaMcn2(x.vigencia) },
+        applicationNumber: x.e ? String(x.e) : '',
+        registrationNumber: Number(x.registro) > 0 ? String(x.registro) : '',
+        appType: [x.tipoSolicitud, x.tipoMarca].filter(Boolean).join(' · '),
+        parecido: x.puntaje != null ? Number(x.puntaje) : null,
+        mcn2: x
+    };
+}
+
+/**
+ * Lo que se guardó con MARCia, en una consulta de Marcanet 2.0: las búsquedas
+ * guardadas antes del cambio siguen funcionando.
+ */
+function consultaDesdePayload(payload) {
+    var p = payload || {};
+    if (p._type === 'mcn2' && p.consulta) return p.consulta;
+    if (p._type === 'Search$Quick') return { texto: String(p.query || '').trim() };
+    if (p._type === 'Search$Structured' && p.query) {
+        var q = p.query, c = {};
+        if (q.title) c.texto = q.title;
+        if (q.name && q.name.name) c[(q.name.types || [])[0] === 'AGENT' ? 'apoderado' : 'titular'] = q.name.name;
+        if (q.number && q.number.name) c[(q.number.types || [])[0] === 'REGISTRATION' ? 'registro' : 'expediente'] = q.number.name;
+        if (q.classes && q.classes.length) c.clases = q.classes.map(String);
+        var estatus = { 'REGISTRADO': '2', 'EN TRÁMITE': '1', 'Cancelado': '3' }[(q.status || [])[0]];
+        if (estatus) c.estatus = estatus;
+        var tipos = { 'MARCA': 1, 'NOMBRE COMERCIAL': 2, 'AVISO COMERCIAL': 3, 'MARCAS FAMOSAS': 16, 'MARCAS NOTORIAS': 17,
+            'DENOMINACIONES COMUNES INTERNACIONALES': 13, 'ARTICULO 6TER (CONVENIO DE PARIS)': 15 };
+        if (tipos[(q.appType || [])[0]]) c.tipoSolicitud = tipos[(q.appType || [])[0]];
+        if (q.goodsAndServices) c.producto = q.goodsAndServices;
+        if (q.date && q.date.date && (q.date.date.from || q.date.date.to)) {
+            c.fecha = { campo: (q.date.types || [])[0] === 'REGISTRATION' ? 'registro' : 'presentacion', desde: q.date.date.from || '', hasta: q.date.date.to || '' };
+        }
+        return c;
+    }
+    return null;
+}
+
+/**
+ * La clave de un expediente a partir de su número (o del registro). Sirve
+ * para la cartera y para lo que se vigilaba con MARCia; no gasta búsquedas.
+ * Si hay varios con ese número, el que coincide con el registro o el de marca.
+ */
+async function buscarClaveMcn2(expediente, registro) {
+    var exp = String(expediente || '').replace(/\D/g, ''), reg = String(registro || '').replace(/\D/g, '');
+    if (!exp && !reg) return null;
+    var data = await proxyFetch('/marcanet2/numero', { method: 'POST', body: JSON.stringify(exp ? { expediente: exp } : { registro: reg }) });
+    var lista = (data && data.results) || [];
+    var elegido = lista.find(function (r) { return reg && String(r.registro) === reg; }) ||
+        lista.find(function (r) { return Number(r.t) === 1; }) || lista[0];
+    return elegido || null;
+}
+
+/** Estatus y vigencia (result-details) y la ficha (expediente) de una clave, a la vez. */
+async function fichaMcn2(clave) {
+    var k = typeof clave === 'string' ? deClaveMcn2(clave) : clave;
+    if (!k) throw new Error('Expediente no válido');
+    var res = await Promise.all([
+        proxyFetch('/marcanet2/detalles', { method: 'POST', body: JSON.stringify({ claves: [k] }) })
+            .then(function (d) { return ((d && d.results) || [])[0] || null; }, function () { return null; }),
+        proxyFetch('/marcanet2/expediente', { method: 'POST', body: JSON.stringify(k) })
+            .then(function (d) { return (d && d.expediente) || null; })
+    ]);
+    return { clave: k, detalle: res[0], expediente: res[1] };
+}
+
+/** Junta lo de la búsqueda, el estatus y la ficha en un solo registro compacto. */
+function unirMcn2(fila, detalle, exp) {
+    var r = {};
+    [fila, exp, detalle].forEach(function (fuente) {
+        if (!fuente) return;
+        Object.keys(fuente).forEach(function (k) {
+            var v = fuente[k];
+            if (v != null && v !== '' && !(Array.isArray(v) && !v.length)) r[k] = v;
+        });
     });
-    marciaState.searchId = record.id;
-    if (typeof record.count === 'number') marciaState.totalResults = record.count;
+    return r;
 }
 
-// Ejecuta fn(); si falla por sesión perdida, la restablece y reintenta una vez.
-// fn debe leer marciaState.searchId en el momento de la llamada para que el
-// reintento use el searchId nuevo.
-async function conReintentoDeSesion(fn, recrearBusqueda) {
-    try {
-        return await fn();
-    } catch (e) {
-        if (!esErrorDeSesionMARCia(e)) throw e;
-        await restablecerSesionMARCia(recrearBusqueda);
-        return await fn();
-    }
+// La ficha de un expediente: la misma en la pestaña de marcas y en la de
+// fonética y expedientes. Sin datos de contacto (el proxy no los pasa).
+function htmlFichaMcn2(r, exp) {
+    var x = r || {}, f = exp || {};
+    var logo = urlLogoMcn2(x);
+    var situacion = situacionMcn2(x);
+    var V = typeof VIABILIDAD !== 'undefined' && VIABILIDAD.estadoMcn2 ? VIABILIDAD : null;
+    var estado = V ? V.estadoMcn2({ registro: x.registro, vigencia: x.vigencia, estatus: x.estatus }, Date.now()).estado : situacion;
+    var titulares = (f.titulares && f.titulares.length ? f.titulares : x.titulares) || [];
+    var productos = (f.productos || []).map(function (p) {
+        return '<div class="impi-detail-product"><strong>Clase ' + san(String(p.clase)) + ':</strong> ' + san(p.texto) + '</div>';
+    }).join('');
+    var viena = (f.viena || []).map(function (v) {
+        return '<div class="impi-detail-product"><strong>' + san(v.codigo) + '</strong> ' + san(v.descripcion) + '</div>';
+    }).join('');
+    var personas = function (titulo, lista) {
+        return lista && lista.length ? '<div class="impi-detail-section"><h4>' + titulo + '</h4>' +
+            lista.map(function (n) { return '<div class="impi-detail-owner"><strong>' + san(n) + '</strong></div>'; }).join('') + '</div>' : '';
+    };
+    var vidoc = urlVidocMcn2(x);
+    return '<div class="impi-detail-grid">' +
+            '<div class="impi-detail-left">' + (logo ? '<img src="' + attr(logo) + '" class="impi-detail-image" alt="Logotipo" onerror="this.style.display=\'none\'">' : '') + '</div>' +
+            '<div class="impi-detail-right">' +
+                '<h2>' + san(x.denominacion || '(sin denominación: marca de diseño)') + '</h2>' +
+                '<span class="impi-status-badge ' + claseEstatusIMPI(situacion) + '">' + san(situacion) + '</span>' +
+                '<div class="impi-detail-fields">' +
+                    campo('Situación', estado) +
+                    campo('Estatus en Marcanet', x.estatus) +
+                    campo('Tipo de solicitud', x.tipoSolicitud) +
+                    campo('Tipo de marca', x.tipoMarca) +
+                    campo('No. Expediente', x.e ? String(x.e) : '') +
+                    campo('No. Registro', Number(x.registro) > 0 ? String(x.registro) : '') +
+                    campo('Clases', x.clases) +
+                    campo('Fecha de presentación', fechaCortaMcn2(x.presentacion)) +
+                    campo('Fecha de registro', fechaCortaMcn2(x.registroFecha)) +
+                    campo('Vigencia', fechaCortaMcn2(x.vigencia)) +
+                    campo('Primer uso', fechaCortaMcn2(f.primerUso)) +
+                    campo('Publicación para oposición', fechaCortaMcn2(f.oposicion)) +
+                    campo('Origen', f.origen) +
+                    campo('Oficina', f.oficina) +
+                    campo('Nacionalidad del titular', f.nacionalidad) +
+                    campo('Leyendas y figuras no reservables', f.leyendas) +
+                    campo('Descripción', f.descripcion) +
+                    campo('Traducción', f.traduccion) +
+                    campo('Transliteración', f.transliteracion) +
+                    (f.baja ? campo('Aviso', 'Marcanet marca este expediente como dado de baja') : '') +
+                '</div>' +
+            '</div>' +
+        '</div>' +
+        personas('Titulares', titulares) +
+        personas('Titulares anteriores', f.titularesAnteriores) +
+        personas('Licenciatarios', f.licenciatarios) +
+        (productos ? '<div class="impi-detail-section"><h4>Productos y servicios</h4>' + productos + '</div>' : '') +
+        (viena ? '<div class="impi-detail-section"><h4>Códigos de Viena</h4>' + viena + '</div>' : '') +
+        '<div class="impi-detail-section" style="text-align:center">' +
+            (vidoc ? '<a href="' + attr(vidoc) + '" target="_blank" rel="noopener" class="btn btn-sm btn-outline">📄 Ver los documentos del expediente (ViDoc)</a> ' : '') +
+            '<a href="' + MCN2_ORIGEN + '/" target="_blank" rel="noopener" class="btn btn-sm btn-outline">↗️ Abrir Marcanet 2.0</a>' +
+        '</div>' +
+        '<div style="text-align:center;margin-top:8px;font-size:0.8em;color:var(--text-secondary)">Fuente: Marcanet 2.0 (IMPI). La situación se lee del número de registro y su vigencia; confírmala en el expediente.</div>';
 }
+
 
 // ==================== MARCia: TOGGLE ====================
 
@@ -244,22 +416,19 @@ function toggleMarciaSearchMode(mode) {
     document.getElementById('btn-marcia-avanzada').classList.toggle('active', mode === 'avanzada');
 }
 
-// ==================== MARCia: BÚSQUEDA POR LOGOTIPO ====================
-// MARCia busca por imagen en dos pasos: se sube el logotipo (el proxy lo
-// manda a su /marcas/search/internal/image/upload/bulk) y se busca con el id
-// que devuelve y la parte de la imagen que MARCia recortó sola:
-// { _type: 'Search$Quick', query, images: [{ id, segment }] }. Los resultados
-// llegan del más parecido al menos parecido, sin porcentaje.
+// ==================== BÚSQUEDA POR LOGOTIPO (Marcanet 2.0) ====================
+// La búsqueda figurativa de Marcanet 2.0 recibe la imagen en base64 (y, si se
+// quiere, las clases) y devuelve los logotipos del más al menos parecido (su
+// puntaje no es un porcentaje: no se muestra).
 //
-// Antes de subirla, la imagen se redibuja aquí: MARCia solo acepta PNG, JPG,
-// GIF y BMP (WEBP y SVG le dan error), reduce lo grande y corta lo que pase
-// de ~8 MiB. Se dibuja sobre fondo blanco (como están las marcas del IMPI; un
-// fondo transparente podría leerse como negro), con el lado mayor en 800 px
-// como máximo, y sale en PNG (o en JPG, si en PNG pesa demasiado). Al
-// redibujarla también pierde los metadatos de la foto (EXIF, ubicación).
+// Antes de mandarla, la imagen se redibuja aquí: sobre fondo blanco (como
+// están las marcas del IMPI; un fondo transparente podría leerse como negro),
+// con el lado mayor en 800 px como máximo, en PNG (o en JPG, si en PNG pesa
+// demasiado). Al redibujarla también pierde los metadatos de la foto (EXIF,
+// ubicación).
 
 var LOGO_LADO_MAX = 800;
-var LOGO_MAX_BYTES = 4 * 1024 * 1024;     // lo que se sube (el proxy acepta hasta 5 MB)
+var LOGO_MAX_BYTES = 2 * 1024 * 1024;     // lo que se manda (el proxy acepta hasta 2 MB)
 var LOGO_MAX_ARCHIVO = 25 * 1024 * 1024;  // lo que se acepta elegir
 var MARCIA_ORIGEN = 'https://marcia.impi.gob.mx';
 
@@ -278,7 +447,7 @@ function cargarImagenDeUrl(url) {
     });
 }
 
-/** El archivo elegido, listo para MARCia: { blob, ancho, alto }. */
+/** El archivo elegido, listo para buscarlo: { blob, ancho, alto }. */
 async function prepararLogotipo(archivo) {
     if (!archivo) throw new Error('No elegiste ninguna imagen');
     // Cualquier imagen que el navegador sepa abrir (HEIC en Safari, AVIF…):
@@ -357,27 +526,24 @@ function pintarLogotipoMARCia() {
         if (nombre) nombre.textContent = logo.nombre + ' · ' + logo.ancho + ' × ' + logo.alto + ' px';
     }
     var q = document.getElementById('marcia-query');
-    if (q) q.placeholder = logo ? 'Opcional: un nombre para acotar la búsqueda' : 'Ej: Coca Cola, Nike, Apple...';
+    if (q) q.placeholder = logo ? 'Con logotipo no se usa el nombre: busca el nombre aparte' : 'Ej: Coca Cola, Nike, Apple...';
     var etiqueta = document.getElementById('marcia-query-label');
-    if (etiqueta) etiqueta.textContent = logo ? 'Nombre de la marca (opcional)' : 'Nombre de la marca';
+    if (etiqueta) etiqueta.textContent = logo ? 'Nombre de la marca (no se usa con logotipo)' : 'Nombre de la marca';
+    var clases = document.getElementById('marcia-logo-clases-grupo');
+    if (clases) clases.hidden = !logo;
 }
 
-/** El recorte con que se busca: el que propuso MARCia o, si no hay, la imagen completa. */
-function segmentoDeLogotipo(subida) {
-    var s = subida && subida.autoSegmentCrop;
-    if (s && Array.isArray(s.polygon) && s.polygon.length >= 3) return { mode: s.mode === 0 ? 0 : 1, polygon: s.polygon };
-    var w = Math.max(1, (subida && subida.width) || 1), h = Math.max(1, (subida && subida.height) || 1);
-    return { mode: 1, polygon: [[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1], [0, 0]] };
-}
-
-/** Sube el logotipo y devuelve { images: [{ id, segment }], subida } para la búsqueda. */
+/** El logotipo en base64 (sin el prefijo data:), como lo recibe la búsqueda figurativa. */
 async function subirLogotipoMARCia(blob) {
-    var form = new FormData();
-    form.append('files', blob, blob.type === 'image/jpeg' ? 'logotipo.jpg' : 'logotipo.png');
-    var data = await proxyFetch('/marcia/imagen', { method: 'POST', body: form });
-    var subida = data && Array.isArray(data.imagenes) ? data.imagenes[0] : null;
-    if (!subida || !subida.id) throw new Error('MARCia no devolvió el logotipo subido');
-    return { images: [{ id: subida.id, segment: segmentoDeLogotipo(subida) }], subida: subida };
+    var datos = await new Promise(function (listo, falla) {
+        var lector = new FileReader();
+        lector.onload = function () { listo(String(lector.result || '')); };
+        lector.onerror = function () { falla(new Error('No pude leer el logotipo')); };
+        lector.readAsDataURL(blob);
+    });
+    var base64 = datos.slice(datos.indexOf(',') + 1);
+    if (!base64) throw new Error('No pude leer el logotipo');
+    return base64;
 }
 
 // MARCia da las imágenes de sus resultados como una ruta de su sitio
@@ -388,7 +554,7 @@ function imagenDeMARCia(u) {
     return /^https:\/\//i.test(v) ? v : '';
 }
 
-/** dd/mm/aaaa (MARCia a veces sin ceros: 13/8/2020) → aaaa-mm-dd, o ''. */
+/** dd/mm/aaaa (a veces sin ceros: 13/8/2020) → aaaa-mm-dd, o ''. */
 function fechaIsoMARCia(t) {
     var m = String(t || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
     return m ? m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2) : '';
@@ -404,50 +570,47 @@ function solicitudMasReciente(resultados) {
     return mejor ? mejor.slice(8, 10) + '/' + mejor.slice(5, 7) + '/' + mejor.slice(0, 4) : '';
 }
 
-// El aviso sobre los resultados de una búsqueda por logotipo: la imagen con
-// la parte que comparó MARCia, cómo ordena y hasta cuándo llega su índice.
+// El aviso sobre los resultados de una búsqueda por logotipo: la imagen, cómo
+// ordena Marcanet 2.0 y que lo más reciente puede faltar.
 function renderizarAvisoLogotipoMARCia() {
     var el = document.getElementById('marcia-logo-aviso');
     if (!el) return;
     var b = marciaState.busquedaLogo;
     if (!b) { el.hidden = true; el.innerHTML = ''; return; }
-    var w = (b.subida && b.subida.width) || b.ancho, h = (b.subida && b.subida.height) || b.alto;
-    var seg = segmentoDeLogotipo(b.subida);
-    var puntos = seg.polygon.map(function (p) { return Number(p[0]) + ',' + Number(p[1]); }).join(' ');
     var reciente = solicitudMasReciente(marciaState.results);
-    var indice = marciaState.indexacion
-        ? 'MARCia declara como su última indexación el «' + marciaState.indexacion + '»' +
-          (reciente ? '; entre los resultados de esta página, la solicitud más reciente es del ' + reciente : '') + '. '
-        : (reciente ? 'Entre los resultados de esta página, la solicitud más reciente es del ' + reciente + '. ' : '');
     el.innerHTML =
-        '<div class="marcia-logo-comparado" style="aspect-ratio:' + w + ' / ' + h + '">' +
+        '<div class="marcia-logo-comparado" style="aspect-ratio:' + (b.ancho || 1) + ' / ' + (b.alto || 1) + '">' +
             '<img src="' + attr(b.url) + '" alt="Tu logotipo">' +
-            '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
-                '<polygon points="' + attr(puntos) + '"></polygon></svg>' +
         '</div>' +
         '<div class="marcia-logo-texto">' +
-            '<strong>🖼️ Búsqueda por logotipo' + (b.query ? ' y el nombre «' + san(b.query) + '»' : '') + '</strong>' +
-            '<p>MARCia ordena los resultados del más parecido al menos parecido a tu imagen; no da un porcentaje. El recuadro marca la parte de la imagen que comparó.' +
-                (b.query ? ' Con un nombre, MARCia acota de forma aproximada: pueden salir denominaciones distintas.' : '') + '</p>' +
-            '<p class="marcia-logo-indice">⚠️ ' + san(indice) + 'Las marcas más recientes podrían no estar en la búsqueda por imagen: compleméntala con la búsqueda por nombre y por códigos de Viena.</p>' +
+            '<strong>🖼️ Búsqueda por logotipo' + (b.clases && b.clases.length ? ' en ' + (b.clases.length === 1 ? 'la clase ' : 'las clases ') + san(b.clases.join(', ')) : ' en todas las clases') + '</strong>' +
+            '<p>Marcanet 2.0 ordena los logotipos del más parecido al menos parecido a tu imagen, pero no dice cuánto se parecen: revísalos a ojo.</p>' +
+            '<p class="marcia-logo-indice">⚠️ ' + (reciente ? 'Entre los resultados de esta página, la solicitud más reciente es del ' + san(reciente) + '. ' : '') +
+                'Las solicitudes más recientes podrían no estar todavía en la búsqueda por imagen: compleméntala con la búsqueda por nombre y por códigos de Viena.</p>' +
         '</div>';
     el.hidden = false;
 }
 
 // ==================== MARCia: BÚSQUEDA ====================
 
+// Busca en Marcanet 2.0: por nombre (contiene el texto), por logotipo o con
+// el formulario avanzado.
 // opts.silencioso: no emite toasts propios (lo usa buscarEnLas3, que resume).
-// opts.payload: reutiliza un payload ya construido (búsquedas guardadas).
+// opts.payload: una búsqueda guardada (de Marcanet 2.0 o de MARCia, se convierte).
 // Devuelve true si la búsqueda se completó, false si falló.
 async function buscarMARCia(opts) {
     opts = opts || {};
     if (marciaState.searching) return false;
 
-    var payload = opts.payload || null;
+    var consulta = opts.payload ? consultaDesdePayload(opts.payload) : null;
     // El logotipo va solo en la búsqueda rápida del formulario; buscar en las
     // 3 (opts.sinLogo) y las búsquedas guardadas son por nombre.
-    var logo = null;
-    if (!payload) {
+    var logo = null, clasesLogo = [];
+    if (!consulta) {
+        if (opts.payload) {
+            if (!opts.silencioso) mostrarToast('No se pudo leer esta búsqueda guardada: vuelve a capturarla.', 'warning');
+            return false;
+        }
         if (marciaState.searchMode === 'rapida') {
             var query = (document.getElementById('marcia-query').value || '').trim();
             logo = opts.sinLogo ? null : marciaState.logo;
@@ -455,10 +618,16 @@ async function buscarMARCia(opts) {
                 if (!opts.silencioso) mostrarToast('Escribe un nombre o elige un logotipo', 'warning');
                 return false;
             }
-            payload = { _type: 'Search$Quick', query: query, images: [] };
+            if (!logo && query.length < 2) {
+                if (!opts.silencioso) mostrarToast('Escribe al menos dos letras', 'warning');
+                return false;
+            }
+            if (logo) clasesLogo = String((document.getElementById('marcia-logo-clases') || {}).value || '').split(/[^0-9]+/).filter(Boolean).slice(0, 20);
+            else consulta = { texto: query };
         } else {
-            payload = construirPayloadAvanzadoMARCia(opts.silencioso);
-            if (!payload) return false;
+            var avanzada = construirPayloadAvanzadoMARCia(opts.silencioso);
+            if (!avanzada) return false;
+            consulta = avanzada.consulta;
         }
     }
 
@@ -466,44 +635,34 @@ async function buscarMARCia(opts) {
 
     marciaState.searching = true;
     marciaState.lastError = null;
-    marciaState.lastPayload = payload;
     marciaState.pageNumber = 0;
     marciaState.filters = { status: [], niceClass: [], viennaCode: [] };
     var nuevoLogo = null;
     mostrarCargandoIMPI();
 
     try {
-        // 1. Obtener sesión CSRF
-        var sesion = await proxyFetch('/marcia/csrf');
-        if (sesion && sesion.indexacion) marciaState.indexacion = String(sesion.indexacion).slice(0, 40);
-
-        // 2. Con logotipo: subirlo y buscar con su id y su recorte.
+        var data;
         if (logo) {
-            var subido = await conReintentoDeSesion(function() { return subirLogotipoMARCia(logo.blob); }, false);
-            payload.images = subido.images;
-            nuevoLogo = {
-                blob: logo.blob, url: urlDeBlob(logo.blob), ancho: logo.ancho, alto: logo.alto,
-                subida: subido.subida, query: payload.query
-            };
-        }
-
-        // 3. Crear búsqueda (reintenta si el worker perdió la sesión recién creada)
-        var recordData = await conReintentoDeSesion(function() {
-            return proxyFetch('/marcia/search', {
-                method: 'POST',
-                body: JSON.stringify(payload)
+            var base64 = await subirLogotipoMARCia(logo.blob);
+            data = await proxyFetch('/marcanet2/figurativa', {
+                method: 'POST', body: JSON.stringify({ imagen: base64, clases: clasesLogo, porPagina: MCN2_POR_PAGINA })
             });
-        }, false);
-        marciaState.searchId = recordData.id;
-        marciaState.totalResults = recordData.count || 0;
+            nuevoLogo = { blob: logo.blob, url: urlDeBlob(logo.blob), ancho: logo.ancho, alto: logo.alto, clases: clasesLogo };
+            marciaState.lastPayload = { _type: 'mcn2-logo' };
+        } else {
+            data = await proxyFetch('/marcanet2/simple', {
+                method: 'POST', body: JSON.stringify(Object.assign({}, consulta, { pagina: 1, porPagina: MCN2_POR_PAGINA }))
+            });
+            marciaState.lastPayload = { _type: 'mcn2', consulta: consulta };
+        }
+        marciaState.pageSize = MCN2_POR_PAGINA;
+        marciaState.continuar = data.continuar || null;
+        marciaState.searchId = marciaState.continuar;
         // Lo que se muestra desde ahora es esta búsqueda (con o sin logotipo).
         var anterior = marciaState.busquedaLogo;
         marciaState.busquedaLogo = nuevoLogo;
         if (anterior && anterior !== nuevoLogo) soltarUrlDeBlob(anterior.url);
-
-        // 4. Obtener resultados
-        var ok = await obtenerResultadosMARCia({ silencioso: opts.silencioso });
-        if (!ok) return false;
+        mostrarPaginaMcn2(data);
         return true;
 
     } catch (e) {
@@ -511,11 +670,9 @@ async function buscarMARCia(opts) {
         if (!opts.silencioso) {
             if (e.message === 'PROXY_NOT_CONFIGURED') {
                 mostrarErrorProxy();
-            } else if (logo && esErrorDeSesionMARCia(e)) {
-                mostrarToast('MARCia no aceptó la sesión para subir el logotipo. Intenta de nuevo en unos minutos.', 'error');
             } else {
-                console.error('Error MARCia:', e);
-                mostrarToast('Error al buscar en MARCia: ' + e.message, 'error');
+                console.error('Error Marcanet 2.0:', e);
+                mostrarToast('Error al buscar en Marcanet 2.0: ' + e.message, 'error');
             }
         }
         return false;
@@ -526,85 +683,65 @@ async function buscarMARCia(opts) {
     }
 }
 
-function construirPayloadAvanzadoMARCia(silencioso) {
-    var title = (document.getElementById('marcia-adv-title').value || '').trim();
-    var titleOption = document.getElementById('marcia-adv-title-option').value;
-    // MARCia acepta un solo nombre por búsqueda, con un tipo (titular o
-    // apoderado); por eso es un campo con selector y no dos campos.
-    var nombre = (document.getElementById('marcia-adv-name').value || '').trim();
-    var nombreTipo = document.getElementById('marcia-adv-name-type').value || 'OWNER';
-    var number = (document.getElementById('marcia-adv-number').value || '').trim();
-    var numberType = document.getElementById('marcia-adv-number-type').value;
-    var niceClass = document.getElementById('marcia-adv-class').value;
-    var status = document.getElementById('marcia-adv-status').value;
-    var appType = document.getElementById('marcia-adv-apptype').value;
-    var goods = (document.getElementById('marcia-adv-goods').value || '').trim();
-    var dateFrom = document.getElementById('marcia-adv-date-from').value;
-    var dateTo = document.getElementById('marcia-adv-date-to').value;
-    var dateType = document.getElementById('marcia-adv-date-type').value;
+/** Pinta una página de resultados de Marcanet 2.0 en la pestaña de marcas. */
+function mostrarPaginaMcn2(data) {
+    var ahora = Date.now();
+    marciaState.results = ((data && data.results) || []).map(function (r) { return aResultadoMcn2(r, ahora); });
+    marciaState.totalResults = (data && data.total) || marciaState.results.length;
+    marciaState.aggregates = null;
+    renderizarResultadosMARCia();
+    renderizarFiltrosMARCia();
+    renderizarPaginacionMARCia();
+    actualizarBotonesGuardar();
+}
 
-    if (!title && !nombre && !number && !goods) {
-        if (!silencioso) mostrarToast('Ingresa al menos un criterio de búsqueda', 'warning');
+function construirPayloadAvanzadoMARCia(silencioso) {
+    var val = function (id) { return ((document.getElementById(id) || {}).value || '').trim(); };
+    var title = val('marcia-adv-title');
+    var nombre = val('marcia-adv-name');
+    var nombreTipo = val('marcia-adv-name-type') || 'OWNER';
+    var number = val('marcia-adv-number').replace(/\D/g, '');
+    var numberType = val('marcia-adv-number-type');
+    var niceClass = val('marcia-adv-class');
+    var status = val('marcia-adv-status');
+    var appType = val('marcia-adv-apptype');
+    var goods = val('marcia-adv-goods');
+    var viena = val('marcia-adv-viena');
+    var dateFrom = val('marcia-adv-date-from');
+    var dateTo = val('marcia-adv-date-to');
+    var dateType = val('marcia-adv-date-type');
+
+    if (!title && !nombre && !number && !goods && !viena) {
+        if (!silencioso) mostrarToast('Escribe al menos el nombre, el titular, el número, los productos o un código de Viena', 'warning');
         return null;
     }
 
-    var query = {
-        title: title || '',
-        titleOption: titleOption,
-        name: null,
-        number: null,
-        date: null,
-        status: status ? [status] : [],
-        classes: niceClass ? [parseInt(niceClass)] : [],
-        codes: [],
-        indicators: [],
-        markType: [],
-        appType: appType ? [appType] : [],
-        goodsAndServices: goods,
-        wordSet: { l: null, op: 'AND', r: null }
-    };
-
-    if (nombre) query.name = { name: nombre, types: [nombreTipo] };
-    if (number) query.number = { name: number, types: [numberType] };
+    var consulta = {};
+    if (title) consulta.texto = title;
+    if (nombre) consulta[nombreTipo === 'AGENT' ? 'apoderado' : 'titular'] = nombre;
+    if (number) consulta[numberType === 'REGISTRATION' ? 'registro' : 'expediente'] = number;
+    if (niceClass) consulta.clases = [niceClass];
+    if (/^[123]$/.test(status)) consulta.estatus = status;
+    if (/^\d{1,2}$/.test(appType)) consulta.tipoSolicitud = Number(appType);
+    if (goods) consulta.producto = goods;
+    if (viena) consulta.viena = viena;
     if (dateFrom || dateTo) {
-        query.date = { date: { from: dateFrom || '', to: dateTo || '' }, types: [dateType] };
+        consulta.fecha = { campo: { REGISTRATION: 'registro', EXPIRY: 'vigencia' }[dateType] || 'presentacion', desde: dateFrom || '', hasta: dateTo || '' };
     }
-
-    return { _type: 'Search$Structured', images: [], query: query };
-}
-
-function construirBodyResultadosMARCia(pageNumber, pageSize) {
-    return {
-        searchId: marciaState.searchId,
-        pageSize: pageSize || marciaState.pageSize,
-        pageNumber: typeof pageNumber === 'number' ? pageNumber : marciaState.pageNumber,
-        statusFilter: marciaState.filters.status,
-        viennaCodeFilter: marciaState.filters.viennaCode,
-        niceClassFilter: marciaState.filters.niceClass
-    };
+    return { _type: 'mcn2', consulta: consulta };
 }
 
 async function obtenerResultadosMARCia(opts) {
     opts = opts || {};
-    if (!marciaState.searchId) return false;
+    if (!marciaState.continuar) return false;
     mostrarCargandoIMPI();
 
     try {
-        var data = await conReintentoDeSesion(function() {
-            return proxyFetch('/marcia/results', {
-                method: 'POST',
-                body: JSON.stringify(construirBodyResultadosMARCia())
-            });
-        }, true);
-
-        marciaState.results = data.resultPage || [];
-        marciaState.totalResults = data.totalResults || 0;
-        marciaState.aggregates = data.aggregates || null;
-
-        renderizarResultadosMARCia();
-        renderizarFiltrosMARCia();
-        renderizarPaginacionMARCia();
-        actualizarBotonesGuardar();
+        var data = await proxyFetch('/marcanet2/pagina', {
+            method: 'POST',
+            body: JSON.stringify({ continuar: marciaState.continuar, pagina: marciaState.pageNumber + 1 })
+        });
+        mostrarPaginaMcn2(data);
         return true;
     } catch (e) {
         marciaState.lastError = e.message;
@@ -662,7 +799,7 @@ function renderizarResultadosMARCia() {
 
     var html = '';
     marciaState.results.forEach(function(r, idx) {
-        var sc = r.status === 'REGISTRADO' ? 'impi-status-registered' : r.status === 'EN TRÁMITE' ? 'impi-status-pending' : 'impi-status-cancelled';
+        var sc = claseEstatusIMPI(r.status);
         var imgUrl = urlImagenSegura(r.images);
         var imgHtml = imgUrl
             ? '<img src="' + attr(imgUrl) + '" alt="' + attr(r.title) + '" class="impi-mark-image" onerror="this.style.display=\'none\'">'
@@ -683,6 +820,7 @@ function renderizarResultadosMARCia() {
                     (r.registrationNumber ? '<span><strong>Reg:</strong> ' + san(r.registrationNumber) + '</span>' : '') +
                     (classes ? '<span><strong>Clase:</strong> ' + san(classes) + '</span>' : '') +
                     (appDate ? '<span><strong>Fecha:</strong> ' + san(appDate) + '</span>' : '') +
+                    (r.dates && r.dates.expiry ? '<span><strong>Vigencia:</strong> ' + san(r.dates.expiry) + '</span>' : '') +
                 '</div>' +
                 (owners ? '<div class="impi-result-owner"><strong>Titular:</strong> ' + owners + '</div>' : '') +
                 (r.appType ? '<div class="impi-result-type">' + san(r.appType) + '</div>' : '') +
@@ -837,33 +975,42 @@ function marciaPaginaSiguiente() {
 
 async function verDetalleMARCia(markId) {
     if (!markId) return;
+    var fila = marciaState.results.find(function (r) { return r.id === markId; });
     mostrarCargandoIMPI();
 
     try {
-        var data = await conReintentoDeSesion(function() {
-            return proxyFetch('/marcia/view/' + encodeURIComponent(markId));
-        }, false);
-        renderizarDetalleMARCia(data, markId);
+        var clave = deClaveMcn2(markId);
+        if (!clave) {
+            // Un id de MARCia (de un estudio o una búsqueda de antes): su
+            // expediente son las últimas cifras («RM» + año + expediente).
+            var m = /^[A-Z]{2}\d{4}(\d{6,8})$/.exec(String(markId));
+            var r = m ? await buscarClaveMcn2(String(Number(m[1])), '') : null;
+            if (!r) throw new Error('No encontré este expediente en Marcanet 2.0: búscalo por su número');
+            clave = { t: r.t, a: r.a, e: r.e };
+            if (!fila) fila = { mcn2: r };
+        }
+        var ficha = await fichaMcn2(clave);
+        renderizarDetalleMARCia(unirMcn2(fila && fila.mcn2, ficha.detalle, ficha.expediente), ficha.expediente);
     } catch (e) {
-        console.error('MARCia detail error:', e);
+        console.error('Marcanet 2.0 detail error:', e);
         mostrarToast('Error al obtener detalle: ' + e.message, 'error');
     } finally {
         ocultarCargandoIMPI();
     }
 }
 
-function renderizarDetalleMARCia(data, markId) {
+function renderizarDetalleMARCia(r, exp) {
     var section = document.getElementById('marcia-detail-section');
     var content = document.getElementById('marcia-detail-content');
     document.getElementById('marcia-results-section').style.display = 'none';
 
     // Datos que necesitan los botones "Vigilar" y "Cartera" de la cabecera.
-    marciaState.detalleData = data;
+    marciaState.detalleData = { mcn2: r, expediente: exp || null };
     var botonCartera = document.getElementById('marcia-cartera-btn');
     if (botonCartera) botonCartera.style.display = typeof CARTERA_MARCAS !== 'undefined' ? '' : 'none';
-    var info = extraerEstadoMarca(data);
-    marciaState.detalleActual = markId ? {
-        markId: markId,
+    var info = extraerEstadoMarca(r);
+    marciaState.detalleActual = claveMcn2(r) ? {
+        markId: claveMcn2(r),
         title: info.title,
         status: info.status,
         expiry: info.expiry,
@@ -871,80 +1018,7 @@ function renderizarDetalleMARCia(data, markId) {
         registrationNumber: info.registrationNumber
     } : null;
 
-    // Helper: asegurar que un valor sea array
-    function asArr(v) { return Array.isArray(v) ? v : (v && typeof v === 'object' && !Array.isArray(v) ? [v] : []); }
-    // Helper: asegurar que un valor sea objeto plano
-    function asObj(v) { return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; }
-
-    // La API puede devolver la data en distintas estructuras
-    var d = asObj(data.details || data.result || data);
-    var gi = asObj(d.generalInformation || d.general || data.generalInformation);
-    var tm = asObj(d.trademark || d.mark || data.trademark);
-    var oi = asObj(d.ownerInformation || d.owner || data.ownerInformation);
-    var ps = asArr(d.productsAndServices || d.products || data.productsAndServices);
-
-    var imgUrl = '';
-    if (tm.image) imgUrl = tm.image;
-    else if (data.result && data.result.images) imgUrl = typeof data.result.images === 'string' ? data.result.images : '';
-    else if (data.images) imgUrl = typeof data.images === 'string' ? data.images : '';
-    imgUrl = urlImagenSegura(imgUrl);
-    var imgHtml = imgUrl ? '<img src="' + attr(imgUrl) + '" class="impi-detail-image" onerror="this.style.display=\'none\'">' : '';
-
-    var ownersHtml = '';
-    var ownersList = asArr(oi.owners || oi.owner || d.owners);
-    if (ownersList.length > 0) {
-        ownersHtml = '<div class="impi-detail-section"><h4>Titulares</h4>' + ownersList.map(function(o) {
-            var name = typeof o === 'string' ? o : (o && (o.name || o.fullName || o.ownerName)) || '';
-            var addr = typeof o === 'object' && o && (o.address || o.fullAddress) ? '<br><small>' + san(o.address || o.fullAddress) + '</small>' : '';
-            return '<div class="impi-detail-owner"><strong>' + san(name) + '</strong>' + addr + '</div>';
-        }).join('') + '</div>';
-    }
-
-    var productsHtml = '';
-    if (ps.length > 0) {
-        productsHtml = '<div class="impi-detail-section"><h4>Productos y Servicios</h4>' + ps.map(function(p) {
-            if (typeof p === 'string') return '<div class="impi-detail-product">' + san(p) + '</div>';
-            return '<div class="impi-detail-product"><strong>Clase ' + san(String(p.niceClass || p.classNumber || p.clase || '')) + ':</strong> ' + san(p.description || p.goodsServices || p.productos || '') + '</div>';
-        }).join('') + '</div>';
-    }
-
-    var histHtml = '';
-    var histSource = asObj(data.historyData || d.historyData || data.history);
-    var histRecords = asArr(histSource.historyRecords || histSource.records || histSource);
-    // Filtrar si histRecords contiene la misma fuente (objeto con historyRecords)
-    if (histRecords.length === 1 && histRecords[0] && histRecords[0].historyRecords) {
-        histRecords = asArr(histRecords[0].historyRecords);
-    }
-    if (histRecords.length > 0 && histRecords[0] && (histRecords[0].date || histRecords[0].description || histRecords[0].status)) {
-        histHtml = '<div class="impi-detail-section"><h4>Historial</h4><div class="impi-history-list">' +
-            histRecords.map(function(h) {
-                if (typeof h === 'string') return '<div class="impi-history-item"><span>' + san(h) + '</span></div>';
-                return '<div class="impi-history-item"><span class="impi-history-date">' + san(h.date || '') + '</span><span>' + san(h.description || h.status || '') + '</span></div>';
-            }).join('') + '</div></div>';
-    }
-
-    var viennaCodes = asArr(tm.viennaCodes || tm.vienna).map(function(v) { return san(String(v)); }).join(', ');
-
-    // Extraer título - puede venir de distintos campos
-    var title = gi.title || gi.denomination || gi.name || tm.name || tm.denomination || d.title || data.title || 'Sin denominación';
-
-    content.innerHTML =
-        '<div class="impi-detail-grid">' +
-            '<div class="impi-detail-left">' + imgHtml + '</div>' +
-            '<div class="impi-detail-right">' +
-                '<h2>' + san(title) + '</h2>' +
-                '<div class="impi-detail-fields">' +
-                    campo('Tipo de solicitud', gi.appType || gi.applicationType) +
-                    campo('No. Expediente', gi.applicationNumber || gi.fileNumber || d.applicationNumber) +
-                    campo('No. Registro', gi.registrationNumber || d.registrationNumber) +
-                    campo('Fecha de presentación', gi.applicationDate || gi.filingDate) +
-                    campo('Fecha de registro', gi.registrationDate) +
-                    campo('Fecha de vencimiento', gi.expiryDate || gi.expirationDate) +
-                    (viennaCodes ? campo('Códigos de Viena', viennaCodes) : '') +
-                '</div>' +
-            '</div>' +
-        '</div>' + ownersHtml + productsHtml + histHtml;
-
+    content.innerHTML = htmlFichaMcn2(r, exp);
     section.style.display = '';
     actualizarBotonVigilar();
 }
@@ -955,32 +1029,21 @@ function renderizarDetalleMARCia(data, markId) {
 
 function agregarMarcaActualACartera() {
     if (typeof CARTERA_MARCAS === 'undefined' || !marciaState.detalleData) return;
-    CARTERA_MARCAS.agregarDesde(CARTERA_MARCAS.desdeFichaMARCia(marciaState.detalleData));
+    CARTERA_MARCAS.agregarDesde(CARTERA_MARCAS.desdeMcn2(marciaState.detalleData.mcn2, marciaState.detalleData.expediente, Date.now()));
 }
 
 function agregarResultadoMARCiaACartera(idx) {
     var r = marciaState.results[idx];
     if (typeof CARTERA_MARCAS === 'undefined' || !r) return;
-    CARTERA_MARCAS.agregarDesde(CARTERA_MARCAS.desdeResultadoMARCia(r));
+    CARTERA_MARCAS.agregarDesde(CARTERA_MARCAS.desdeMcn2(r.mcn2, null, Date.now()));
 }
 
 function agregarDetalleMarcanetACartera() {
     var d = marcanetState.detalleCartera;
     if (typeof CARTERA_MARCAS === 'undefined' || !d) return;
-    var C = CARTERA_MARCAS;
-    var r = d.resultado || {};
-    var leer = typeof VIABILIDAD !== 'undefined' ? VIABILIDAD.leerDetalleMarcanet : null;
-    var datos = C.combinar(d.data && d.data.marcia ? C.desdeFichaMARCia(d.data.marcia) : null,
-        C.desdeFichaMarcanet((d.data && d.data.detail) || {}, Date.now(), leer));
-    // Lo que la ficha no trae, de la fila del resultado.
-    var de = function (nombres) { for (var i = 0; i < nombres.length; i++) if (r[nombres[i]]) return r[nombres[i]]; return ''; };
-    if (!datos.expediente) datos.expediente = de(['Expediente', 'No. Expediente', 'expediente']);
-    if (!datos.registro) datos.registro = de(['Registro', 'No. Registro', 'registro']);
-    if (!datos.titular) datos.titular = de(['Titular', 'titular']);
-    if (!datos.clases || !datos.clases.length) datos.clases = de(['Clase', 'clase', 'Clase Niza']);
-    if (!datos.denominacion) datos.denominacion = de(['Denominación', 'Denominacion', 'Marca']);
+    var datos = CARTERA_MARCAS.desdeMcn2(d.mcn2, d.expediente, Date.now());
     datos.ultimaRevision = new Date().toISOString();
-    C.agregarDesde(datos);
+    CARTERA_MARCAS.agregarDesde(datos);
 }
 
 // ==================== VIGILAR UNA MARCA ====================
@@ -1048,7 +1111,7 @@ function limpiarFormularioMARCia() {
     if (marciaState.busquedaLogo) soltarUrlDeBlob(marciaState.busquedaLogo.url);
     marciaState.busquedaLogo = null;
     renderizarAvisoLogotipoMARCia();
-    ['marcia-adv-title','marcia-adv-name','marcia-adv-number','marcia-adv-goods','marcia-adv-date-from','marcia-adv-date-to'].forEach(function(id) {
+    ['marcia-adv-title','marcia-adv-name','marcia-adv-number','marcia-adv-goods','marcia-adv-viena','marcia-adv-date-from','marcia-adv-date-to','marcia-logo-clases'].forEach(function(id) {
         var el = document.getElementById(id); if (el) el.value = '';
     });
     ['marcia-adv-title-option','marcia-adv-name-type','marcia-adv-number-type','marcia-adv-class','marcia-adv-status','marcia-adv-apptype','marcia-adv-date-type'].forEach(function(id) {
@@ -1056,19 +1119,19 @@ function limpiarFormularioMARCia() {
     });
     document.getElementById('marcia-results-section').style.display = 'none';
     document.getElementById('marcia-detail-section').style.display = 'none';
-    marciaState.results = []; marciaState.searchId = null; marciaState.totalResults = 0; marciaState.pageNumber = 0;
+    marciaState.results = []; marciaState.searchId = null; marciaState.continuar = null; marciaState.totalResults = 0; marciaState.pageNumber = 0;
     marciaState.lastPayload = null; marciaState.lastError = null; marciaState.aggregates = null;
     marciaState.filters = { status: [], niceClass: [], viennaCode: [] };
     marciaFiltrosExpandidos = { niceClass: false, viennaCode: false };
 }
 
 function abrirMARCiaExterno() {
-    window.open('https://marcia.impi.gob.mx/marcas/search/quick', '_blank');
+    window.open(MCN2_ORIGEN + '/', '_blank', 'noopener');
 }
 
 // Tope de filas por exportación: evita cientos de peticiones al IMPI en
-// búsquedas muy amplias.
-var MARCIA_EXPORT_MAX = 2000;
+// búsquedas muy amplias (cada página de 100 tarda unos 3 segundos).
+var MARCIA_EXPORT_MAX = 1000;
 var MARCIA_EXPORT_PAGE_SIZE = 100;
 
 // Una celda que empieza con = + - @ la interpreta Excel/Sheets como fórmula.
@@ -1092,28 +1155,26 @@ function filaCSVMarca(r) {
         r.owners,
         r.classes,
         r.dates && r.dates.application ? r.dates.application : '',
+        r.dates && r.dates.expiry ? r.dates.expiry : '',
         urlImagenSegura(r.images)
     ].map(csvCelda).join(',') + '\n';
 }
 
-// Trae todas las páginas de la búsqueda actual respetando los filtros activos.
-// No toca marciaState.pageNumber para no alterar lo que ve el usuario.
+// Trae todas las páginas de la búsqueda actual, de 100 en 100, sin gastar
+// búsquedas. No toca marciaState.pageNumber para no alterar lo que ve el usuario.
 async function obtenerTodasLasPaginasMARCia(limite) {
     var todas = [];
-    var pagina = 0;
-    while (todas.length < limite) {
-        var paginaActual = pagina;
-        var data = await conReintentoDeSesion(function() {
-            return proxyFetch('/marcia/results', {
-                method: 'POST',
-                body: JSON.stringify(construirBodyResultadosMARCia(paginaActual, MARCIA_EXPORT_PAGE_SIZE))
-            });
-        }, true);
-
-        var lote = data.resultPage || [];
+    var pagina = 1;
+    var ahora = Date.now();
+    while (todas.length < limite && marciaState.continuar) {
+        var data = await proxyFetch('/marcanet2/pagina', {
+            method: 'POST',
+            body: JSON.stringify({ continuar: marciaState.continuar, pagina: pagina, porPagina: MARCIA_EXPORT_PAGE_SIZE })
+        });
+        var lote = (data.results || []).map(function (r) { return aResultadoMcn2(r, ahora); });
         if (lote.length === 0) break;
         todas = todas.concat(lote);
-        if (lote.length < MARCIA_EXPORT_PAGE_SIZE) break;
+        if (!data.hayMas || lote.length < MARCIA_EXPORT_PAGE_SIZE) break;
         pagina++;
     }
     return todas.slice(0, limite);
@@ -1148,7 +1209,7 @@ async function exportarResultadosMARCia() {
 
     // Por logotipo, el orden es el de parecido: se numera para que no se pierda.
     var porLogo = !!marciaState.busquedaLogo;
-    var csv = (porLogo ? 'Parecido (1 = el más parecido),' : '') + 'Denominación,Expediente,Registro,Estatus,Tipo,Titular,Clases,Fecha Presentación,Imagen\n';
+    var csv = (porLogo ? 'Parecido (1 = el más parecido),' : '') + 'Denominación,Expediente,Registro,Situación,Tipo,Titular,Clases,Fecha Presentación,Vigencia,Imagen\n';
     registros.forEach(function(r, i) { csv += (porLogo ? csvCelda(i + 1) + ',' : '') + filaCSVMarca(r); });
 
     descargarArchivo('marcas_impi_' + (porLogo ? 'logotipo_' : '') + new Date().toISOString().slice(0, 10) + '.csv',
@@ -1475,9 +1536,7 @@ function guardarBusquedaMARCia() {
     if (marciaState.searchMode === 'rapida') {
         query = (document.getElementById('marcia-query').value || '').trim();
     } else {
-        query = (document.getElementById('marcia-adv-title').value || '').trim() ||
-                (document.getElementById('marcia-adv-name').value || '').trim() ||
-                (document.getElementById('marcia-adv-number').value || '').trim();
+        query = terminoActualMARCia();
     }
     if (!query) { mostrarToast('No se pudo determinar el término de búsqueda', 'warning'); return; }
 
@@ -1485,11 +1544,13 @@ function guardarBusquedaMARCia() {
         query: query,
         subtype: marciaState.searchMode,
         // Una búsqueda avanzada no se puede reconstruir desde un solo término,
-        // así que se guarda el payload completo para poder reejecutarla.
+        // así que se guarda la consulta completa para poder reejecutarla.
         payload: marciaState.lastPayload || null,
-        label: query + ' (MARCia)',
+        label: query + ' (Marcas)',
         lastResultCount: marciaState.totalResults || marciaState.results.length,
-        lastResultIds: marciaState.results.slice(0, 100).map(function(r) { return r.applicationNumber || r.id || ''; }).sort()
+        // Los ids son las claves de Marcanet 2.0 (tipo-año-expediente).
+        lastResultIds: marciaState.results.slice(0, 100).map(function(r) { return r.id || ''; }).filter(Boolean).sort(),
+        idsMcn2: true
     });
 }
 
@@ -1504,13 +1565,19 @@ function guardarBusquedaMarcanet() {
     if (!query) { mostrarToast('No se pudo determinar el término de búsqueda', 'warning'); return; }
 
     var modeLabels = { fonetica: 'Fonética', expediente: 'Expediente', registro: 'Registro', titular: 'Titular' };
+    var unico = (mode === 'expediente' || mode === 'registro') && marcanetState.results.length === 1 ? marcanetState.results[0] : null;
     guardarBusqueda('marcanet', {
         query: query,
         subtype: mode,
         clase: mode === 'fonetica' ? ((document.getElementById('mcn-clase') || {}).value || '') : '',
-        label: query + ' (Marcanet ' + modeLabels[mode] + ')',
-        lastResultCount: marcanetState.results.length,
-        lastResultIds: marcanetState.results.slice(0, 100).map(function(r) { return r['Expediente'] || r['Registro'] || ''; }).sort()
+        label: query + ' (' + modeLabels[mode] + ')',
+        lastResultCount: marcanetState.total || marcanetState.results.length,
+        lastResultIds: marcanetState.results.slice(0, 100).map(claveMcn2).filter(Boolean).sort(),
+        idsMcn2: true,
+        // Un expediente o registro se vigila por su estatus, como una marca.
+        lastStatus: unico ? situacionMcn2(unico) : '',
+        expiryDate: unico ? fechaCortaMcn2(unico.vigencia) : '',
+        estatusMcn2: !!unico
     });
 }
 
@@ -1559,9 +1626,9 @@ function renderizarBusquedasGuardadas() {
             toolLabel = 'SIGA · ' + areaLabel;
         } else if (tool === 'marcanet' && s.subtype) {
             var subtypeLabels = { fonetica: 'Fonética', expediente: 'Expediente', registro: 'Registro', titular: 'Titular' };
-            toolLabel = 'MARCANET · ' + (subtypeLabels[s.subtype] || s.subtype);
+            toolLabel = 'Marcanet 2.0 · ' + (subtypeLabels[s.subtype] || s.subtype);
         } else if (tool === 'marcia') {
-            toolLabel = s.subtype === 'marca' ? 'MARCia · Marca vigilada' : 'MARCia';
+            toolLabel = s.subtype === 'marca' ? 'Marcanet 2.0 · Marca vigilada' : 'Marcanet 2.0 · Marcas';
         }
 
         var fechaCheck = s.lastChecked ? new Date(s.lastChecked).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Nunca';
@@ -1661,11 +1728,7 @@ function ejecutarBusquedaGuardada(id) {
     // Una marca vigilada abre su expediente, no una búsqueda.
     if (tool === 'marcia' && saved.subtype === 'marca') {
         cambiarTabIMPI('marcia');
-        if (saved.markId) {
-            verDetalleMARCia(saved.markId);
-        } else {
-            mostrarToast('Esta marca vigilada no tiene identificador. Elimínala y vuelve a vigilarla desde su detalle.', 'warning');
-        }
+        abrirMarcaVigilada(saved);
         return;
     }
 
@@ -1681,7 +1744,7 @@ function ejecutarBusquedaGuardada(id) {
         if (saved.subtype === 'avanzada') {
             toggleMarciaSearchMode('avanzada');
             // El formulario avanzado puede estar vacío o con otros criterios:
-            // se reejecuta con el payload guardado, no con lo que esté en pantalla.
+            // se reejecuta con la consulta guardada (las de MARCia se convierten).
             if (saved.payload) {
                 buscarMARCia({ payload: saved.payload });
             } else {
@@ -1706,6 +1769,40 @@ function ejecutarBusquedaGuardada(id) {
         }
         buscarMarcanet();
     }
+}
+
+// Abre el expediente de una marca vigilada. Las que se vigilaban con MARCia
+// tienen un id de MARCia: se busca su clave en Marcanet 2.0 por el número de
+// expediente (sin gastar búsquedas) y se guarda para la próxima vez.
+async function abrirMarcaVigilada(saved) {
+    if (deClaveMcn2(saved.markId)) { verDetalleMARCia(saved.markId); return; }
+    mostrarCargandoIMPI();
+    try {
+        var clave = await claveDeMarcaVigilada(saved);
+        if (!clave) {
+            mostrarToast('No encontré esta marca en Marcanet 2.0. Elimínala y vuelve a vigilarla desde su expediente.', 'warning');
+            return;
+        }
+        actualizarBusquedaEnDB(saved);
+        verDetalleMARCia(clave);
+    } catch (e) {
+        mostrarToast('Error al abrir la marca: ' + e.message, 'error');
+    } finally {
+        ocultarCargandoIMPI();
+    }
+}
+
+/** La clave de Marcanet 2.0 de una marca vigilada; la de MARCia se convierte y se anota en saved. */
+async function claveDeMarcaVigilada(saved) {
+    if (deClaveMcn2(saved.markId)) return saved.markId;
+    // MARCia: «RM» + año + expediente de 8 dígitos; si no, el número guardado.
+    var m = /^[A-Z]{2}\d{4}(\d{6,8})$/.exec(String(saved.markId || ''));
+    var expediente = m ? String(Number(m[1])) : String(saved.query || '').replace(/\D/g, '');
+    var r = await buscarClaveMcn2(expediente, '');
+    if (!r) return null;
+    saved.markIdMarcia = saved.markId || '';
+    saved.markId = claveMcn2(r);
+    return saved.markId;
 }
 
 // ==================== VIGILANCIA: HELPERS ====================
@@ -1751,63 +1848,35 @@ function avisoVencimiento(saved) {
     };
 }
 
-// Ejecuta una búsqueda MARCia sin tocar el estado visible (marciaState), para
-// que el monitoreo no pise lo que el usuario tiene en pantalla. Arranca con un
-// CSRF nuevo, así que reintentar la función completa es la recuperación válida
-// si el worker pierde la sesión a media secuencia.
-async function buscarMARCiaEnSegundoPlano(payload) {
-    await proxyFetch('/marcia/csrf');
-    var record = await proxyFetch('/marcia/search', {
+// Ejecuta una búsqueda sin tocar el estado visible (marciaState), para que el
+// monitoreo no pise lo que el usuario tiene en pantalla: la primera página,
+// de 100.
+async function buscarMARCiaEnSegundoPlano(consulta) {
+    var data = await proxyFetch('/marcanet2/simple', {
         method: 'POST',
-        body: JSON.stringify(payload)
+        body: JSON.stringify(Object.assign({}, consulta, { pagina: 1, porPagina: MARCIA_EXPORT_PAGE_SIZE }))
     });
-    var data = await proxyFetch('/marcia/results', {
-        method: 'POST',
-        body: JSON.stringify({
-            searchId: record.id,
-            pageSize: MARCIA_EXPORT_PAGE_SIZE,
-            pageNumber: 0,
-            statusFilter: [], viennaCodeFilter: [], niceClassFilter: []
-        })
-    });
-    return { total: data.totalResults || 0, resultados: data.resultPage || [] };
+    return { total: data.total || 0, resultados: data.results || [] };
 }
 
-async function obtenerMarcaEnSegundoPlano(markId) {
-    await proxyFetch('/marcia/csrf');
-    return proxyFetch('/marcia/view/' + encodeURIComponent(markId));
+/** El estatus y la vigencia de una clave (para la cartera y la vigilancia; no gasta búsquedas). */
+async function obtenerMarcaEnSegundoPlano(clave) {
+    var k = deClaveMcn2(clave);
+    if (!k) return null;
+    var data = await proxyFetch('/marcanet2/detalles', { method: 'POST', body: JSON.stringify({ claves: [k] }) });
+    return ((data && data.results) || [])[0] || null;
 }
 
-async function conUnReintentoDeSesion(fn) {
-    try {
-        return await fn();
-    } catch (e) {
-        if (!esErrorDeSesionMARCia(e)) throw e;
-        return await fn();
-    }
-}
-
-// El detalle de MARCia llega en varias formas; result tiene el mismo formato
-// que una fila de resultados y es la fuente más limpia.
+// Lo que se anota de una marca vigilada, a partir de su registro de Marcanet 2.0.
 function extraerEstadoMarca(data) {
-    var d = (data && typeof data === 'object') ? data : {};
-    var res = (d.result && typeof d.result === 'object') ? d.result : {};
-    var det = (d.details && typeof d.details === 'object') ? d.details : {};
-    var gi = (det.generalInformation && typeof det.generalInformation === 'object') ? det.generalInformation : {};
+    var r = (data && typeof data === 'object') ? data : {};
     return {
-        title: res.title || gi.title || '',
-        status: res.status || gi.status || '',
-        expiry: (res.dates && res.dates.expiry) || gi.expiryDate || '',
-        applicationNumber: res.applicationNumber || gi.applicationNumber || '',
-        registrationNumber: res.registrationNumber || gi.registrationNumber || ''
+        title: r.denominacion || '',
+        status: Number(r.e) > 0 ? situacionMcn2(r) : '',
+        expiry: fechaCortaMcn2(r.vigencia),
+        applicationNumber: Number(r.e) > 0 ? String(r.e) : '',
+        registrationNumber: Number(r.registro) > 0 ? String(r.registro) : ''
     };
-}
-
-// Estatus tal como lo etiqueta Marcanet, que usa nombres de columna distintos.
-function extraerEstatusMarcanet(detail) {
-    var d = detail || {};
-    return d['Situación'] || d['Situacion'] || d['situacion'] ||
-           d['Status'] || d['Estado'] || d['estado'] || '';
 }
 
 // Acumula las novedades hasta que el usuario abra la búsqueda (ahí se limpian).
@@ -1844,9 +1913,16 @@ function compararIdsGuardados(saved, idsActuales, baseComparable) {
     return nuevas.length;
 }
 
-// Registra un cambio de estatus sobre una marca o expediente vigilado.
+// Registra un cambio de estatus sobre una marca o expediente vigilado. La
+// primera revisión con Marcanet 2.0 solo anota el estatus: sus nombres son
+// otros que los de MARCia, y compararlos daría un cambio que no ocurrió.
 function registrarCambioEstatus(saved, estatusNuevo, vencimiento) {
     if (vencimiento) saved.expiryDate = vencimiento;
+    if (!saved.estatusMcn2) {
+        saved.estatusMcn2 = true;
+        if (estatusNuevo) saved.lastStatus = estatusNuevo;
+        return false;
+    }
     var previo = saved.lastStatus || '';
     saved.lastStatus = estatusNuevo || previo;
     if (!previo || !estatusNuevo || previo === estatusNuevo) return false;
@@ -1884,21 +1960,20 @@ async function verificarGuardadaSIGA(saved) {
 function payloadDeBusquedaGuardada(saved) {
     if (saved.payload) return saved.payload;
     if (!saved.query) return null;
-    return { _type: 'Search$Quick', query: saved.query, images: [] };
+    return { _type: 'mcn2', consulta: { texto: saved.query } };
 }
 
 async function verificarGuardadaMARCia(saved) {
-    var payload = payloadDeBusquedaGuardada(saved);
-    if (!payload) return null;
+    var consulta = consultaDesdePayload(payloadDeBusquedaGuardada(saved));
+    if (!consulta) return null;
 
-    var r = await conUnReintentoDeSesion(function() {
-        return buscarMARCiaEnSegundoPlano(payload);
-    });
-    var ids = r.resultados
-        .map(function(x) { return x.applicationNumber || x.id || ''; })
-        .filter(Boolean).sort();
+    var r = await buscarMARCiaEnSegundoPlano(consulta);
+    var ids = r.resultados.map(claveMcn2).filter(Boolean).sort();
 
-    var nuevas = compararIdsGuardados(saved, ids, saved.idsBase === 'monitor');
+    // Los ids que se guardaron con MARCia no se parecen a las claves de
+    // Marcanet 2.0: la primera revisión solo toma la línea base.
+    var nuevas = compararIdsGuardados(saved, ids, saved.idsBase === 'monitor' && !!saved.idsMcn2);
+    saved.idsMcn2 = true;
     saved.lastResultCount = r.total;
     return { total: r.total, nuevas: nuevas, cambioEstatus: false };
 }
@@ -1907,9 +1982,9 @@ async function verificarGuardadaMARCia(saved) {
 // vigencia, no la aparición de resultados nuevos.
 async function verificarMarcaVigilada(saved) {
     if (!saved.markId) return null;
-    var data = await conUnReintentoDeSesion(function() {
-        return obtenerMarcaEnSegundoPlano(saved.markId);
-    });
+    var clave = await claveDeMarcaVigilada(saved);
+    if (!clave) return null;
+    var data = await obtenerMarcaEnSegundoPlano(clave);
     var info = extraerEstadoMarca(data);
     if (!info.status && !info.expiry) return null;
 
@@ -1922,39 +1997,35 @@ async function verificarMarcaVigilada(saved) {
 async function verificarGuardadaMarcanet(saved) {
     var mode = saved.subtype || 'fonetica';
 
-    // Expediente y registro devuelven una ficha, no una lista: se vigila su
-    // estatus igual que una marca de MARCia.
+    // Expediente y registro: se vigila el estatus y la vigencia, como una
+    // marca. Se buscan por número exacto, que no gasta búsquedas.
     if (mode === 'expediente' || mode === 'registro') {
-        var endpoint = mode === 'registro' ? '/marcanet/registro' : '/marcanet/expediente';
-        var body = mode === 'registro' ? { registro: saved.query } : { expediente: saved.query };
-        var ficha = await proxyFetch(endpoint, { method: 'POST', body: JSON.stringify(body) });
-        var detail = ficha.detail || {};
-        if (Object.keys(detail).length === 0) return null;
-        var cambio = registrarCambioEstatus(saved, extraerEstatusMarcanet(detail), '');
+        var r = await buscarClaveMcn2(mode === 'expediente' ? saved.query : '', mode === 'registro' ? saved.query : '');
+        if (!r) return null;
+        var cambio = registrarCambioEstatus(saved, situacionMcn2(r), fechaCortaMcn2(r.vigencia));
         saved.lastResultCount = 1;
         return { total: 1, nuevas: 0, cambioEstatus: cambio };
     }
 
     var data;
     if (mode === 'titular') {
-        data = await proxyFetch('/marcanet/titular', {
-            method: 'POST', body: JSON.stringify({ titular: saved.query })
+        data = await proxyFetch('/marcanet2/simple', {
+            method: 'POST', body: JSON.stringify({ titular: saved.query, pagina: 1, porPagina: 100 })
         });
     } else {
         data = await marcanetFonetica(saved.query, saved.clase || '');
     }
-    if (data.isFormPage) return null;
 
     var resultados = data.results || [];
-    var ids = resultados
-        .map(function(r) { return r['Expediente'] || r['Registro'] || r['expediente'] || ''; })
-        .filter(Boolean).sort();
+    var ids = resultados.map(claveMcn2).filter(Boolean).sort();
 
-    // Marcanet devuelve la lista completa de una vez, así que los ids guardados
-    // al crear la búsqueda ya son comparables con estos.
-    var nuevas = compararIdsGuardados(saved, ids, true);
-    saved.lastResultCount = resultados.length;
-    return { total: resultados.length, nuevas: nuevas, cambioEstatus: false };
+    // La fonética trae la lista completa (hasta 300) y el titular, sus 100
+    // primeras: comparables con lo guardado, salvo lo que se guardó con el
+    // Marcanet anterior (números de expediente), que solo toma la línea base.
+    var nuevas = compararIdsGuardados(saved, ids, !!saved.idsMcn2);
+    saved.idsMcn2 = true;
+    saved.lastResultCount = data.total || resultados.length;
+    return { total: data.total || resultados.length, nuevas: nuevas, cambioEstatus: false };
 }
 
 // Verifica una búsqueda guardada de cualquier herramienta.
@@ -2043,7 +2114,7 @@ var MAX_AUTOCHECK_POR_DIA = 12;
 var MAX_IDS_VIGILADOS = 200;
 
 // Auto-check: verificar todas las búsquedas guardadas (máximo 1 vez al día).
-// Cubre SIGA, MARCia y Marcanet, incluidas las marcas y expedientes vigilados.
+// Cubre SIGA y Marcanet 2.0, incluidas las marcas y expedientes vigilados.
 async function autoCheckBusquedasGuardadas() {
     if (!db || savedSearchesState.searches.length === 0) return;
     if (!getProxyUrl()) return;
@@ -2055,8 +2126,8 @@ async function autoCheckBusquedasGuardadas() {
 
     localStorage.setItem('siga_last_auto_check', today);
 
-    // Cada búsqueda de MARCia cuesta tres peticiones al IMPI (sesión, registro
-    // y resultados), así que con muchas guardadas el arranque se volvía pesado.
+    // Cada búsqueda cuesta dos o tres peticiones al IMPI (permiso y búsqueda),
+    // así que con muchas guardadas el arranque se volvía pesado.
     // Se revisa un lote por día, empezando por lo más olvidado: en unos días
     // todas quedan al corriente y ninguna se queda sin revisar nunca.
     // Se ordena por el último intento, no por la última revisión exitosa: si
@@ -2159,8 +2230,8 @@ async function buscarEnLas3() {
     var resultados = acuerdos.map(function(a) { return a.status === 'fulfilled' && a.value === true; });
 
     var estado = [
-        { tab: 'marcia',   nombre: 'MARCia',   ok: resultados[0], count: marciaState.totalResults || marciaState.results.length, error: marciaState.lastError },
-        { tab: 'marcanet', nombre: 'Marcanet', ok: resultados[1], count: marcanetState.results.length, error: marcanetState.lastError },
+        { tab: 'marcia',   nombre: 'Por nombre', ok: resultados[0], count: marciaState.totalResults || marciaState.results.length, error: marciaState.lastError },
+        { tab: 'marcanet', nombre: 'Fonética',   ok: resultados[1], count: marcanetState.total || marcanetState.results.length, error: marcanetState.lastError },
         { tab: 'siga',     nombre: 'SIGA',     ok: resultados[2], count: sigaState.results.length,     error: sigaState.lastError }
     ];
 
@@ -2192,7 +2263,9 @@ function terminoActualMARCia() {
     }
     return (((document.getElementById('marcia-adv-title') || {}).value || '').trim() ||
             ((document.getElementById('marcia-adv-name') || {}).value || '').trim() ||
-            ((document.getElementById('marcia-adv-number') || {}).value || '').trim());
+            ((document.getElementById('marcia-adv-number') || {}).value || '').trim() ||
+            ((document.getElementById('marcia-adv-goods') || {}).value || '').trim() ||
+            ((document.getElementById('marcia-adv-viena') || {}).value || '').trim());
 }
 
 // Actualizar visibilidad de botones de guardar
@@ -2248,106 +2321,83 @@ function toggleMarcanetMode(mode) {
 async function buscarMarcanet(opts) {
     opts = opts || {};
     if (marcanetState.searching) return false;
-    // Solo cuenta si hay algo que buscar: un campo vacío se avisa abajo sin gastar.
-    var campoModo = { fonetica: 'mcn-denominacion', expediente: 'mcn-num-expediente', registro: 'mcn-num-registro', titular: 'mcn-titular' }[marcanetState.searchMode];
-    var valorModo = campoModo ? ((document.getElementById(campoModo) || {}).value || '').trim() : '';
-    if (valorModo && !(await autorizarBusquedaIMPI(opts))) return false;
+    var mode = marcanetState.searchMode;
+    // Solo cuenta si hay algo que buscar: un campo vacío se avisa sin gastar.
+    var campoModo = { fonetica: 'mcn-denominacion', expediente: 'mcn-num-expediente', registro: 'mcn-num-registro', titular: 'mcn-titular' }[mode];
+    var valor = campoModo ? ((document.getElementById(campoModo) || {}).value || '').trim() : '';
+    if (mode === 'expediente' || mode === 'registro') valor = valor.replace(/\D/g, '');
+    if (!valor) {
+        var faltan = { fonetica: 'Ingresa una denominación para buscar.', expediente: 'Ingresa un número de expediente.', registro: 'Ingresa un número de registro.', titular: 'Ingresa un nombre de titular.' };
+        if (!opts.silencioso) mostrarToast(faltan[mode] || 'Ingresa qué buscar.', 'warning');
+        return false;
+    }
+    if (mode === 'titular' && valor.length < 3) {
+        if (!opts.silencioso) mostrarToast('Escribe al menos tres letras del titular.', 'warning');
+        return false;
+    }
+    if (!(await autorizarBusquedaIMPI(opts))) return false;
     marcanetState.searching = true;
     marcanetState.lastError = null;
-
+    marcanetState.continuar = null;
     mostrarCargandoIMPI();
 
     try {
-        var mode = marcanetState.searchMode;
         var data;
-
         if (mode === 'fonetica') {
-            var denominacion = (document.getElementById('mcn-denominacion') || {}).value || '';
-            var clase = (document.getElementById('mcn-clase') || {}).value || '';
-            if (!denominacion.trim()) {
-                if (!opts.silencioso) mostrarToast('Ingresa una denominación para buscar.', 'warning');
-                return false;
-            }
-            data = await marcanetFonetica(denominacion.trim(), clase);
-            if (data.isFormPage) {
-                marcanetState.lastError = 'Marcanet devolvió la página del formulario';
-                if (!opts.silencioso) mostrarToast('Marcanet devolvió la página del formulario. Es posible que el servidor no esté procesando búsquedas. Intenta directamente en Marcanet.', 'warning');
-                marcanetState.results = [];
-            } else {
-                marcanetState.results = data.results || [];
-            }
+            data = await marcanetFonetica(valor, (document.getElementById('mcn-clase') || {}).value || '');
+        } else {
+            var consulta = {};
+            consulta[mode] = valor;
+            data = await proxyFetch('/marcanet2/simple', {
+                method: 'POST', body: JSON.stringify(Object.assign(consulta, { pagina: 1, porPagina: 100 }))
+            });
+            marcanetState.continuar = data.hayMas ? data.continuar : null;
+            marcanetState.pagina = 1;
+        }
+        marcanetState.results = data.results || [];
+        marcanetState.total = data.total || marcanetState.results.length;
+
+        // Un número que da un solo expediente abre directo su ficha.
+        if ((mode === 'expediente' || mode === 'registro') && marcanetState.results.length === 1) {
             renderizarResultadosMarcanet();
             actualizarBotonesGuardar();
-            return true;
-
-        } else if (mode === 'expediente') {
-            var expediente = (document.getElementById('mcn-num-expediente') || {}).value || '';
-            if (!expediente.trim()) {
-                if (!opts.silencioso) mostrarToast('Ingresa un número de expediente.', 'warning');
-                return false;
-            }
-            data = await proxyFetch('/marcanet/expediente', {
-                method: 'POST',
-                body: JSON.stringify({ expediente: expediente.trim() })
-            });
-            // Búsqueda por expediente devuelve detalle directo
-            if (data.detail && Object.keys(data.detail).length > 0) {
-                marcanetState.detail = data.detail;
-                renderizarDetalleMarcanet(data.detail);
-                return true;
-            }
-            marcanetState.lastError = 'Sin datos para el expediente ' + expediente.trim();
-            if (!opts.silencioso) mostrarToast('No se encontraron datos para el expediente ' + san(expediente), 'warning');
-            return false;
-
-        } else if (mode === 'registro') {
-            var registro = (document.getElementById('mcn-num-registro') || {}).value || '';
-            if (!registro.trim()) {
-                if (!opts.silencioso) mostrarToast('Ingresa un número de registro.', 'warning');
-                return false;
-            }
-            data = await proxyFetch('/marcanet/registro', {
-                method: 'POST',
-                body: JSON.stringify({ registro: registro.trim() })
-            });
-            if (data.detail && Object.keys(data.detail).length > 0) {
-                marcanetState.detail = data.detail;
-                renderizarDetalleMarcanet(data.detail);
-                return true;
-            }
-            marcanetState.lastError = 'Sin datos para el registro ' + registro.trim();
-            if (!opts.silencioso) mostrarToast('No se encontraron datos para el registro ' + san(registro), 'warning');
-            return false;
-
-        } else if (mode === 'titular') {
-            var titular = (document.getElementById('mcn-titular') || {}).value || '';
-            if (!titular.trim()) {
-                if (!opts.silencioso) mostrarToast('Ingresa un nombre de titular.', 'warning');
-                return false;
-            }
-            data = await proxyFetch('/marcanet/titular', {
-                method: 'POST',
-                body: JSON.stringify({ titular: titular.trim() })
-            });
-            if (data.isFormPage) {
-                marcanetState.lastError = 'Marcanet devolvió la página del formulario';
-                if (!opts.silencioso) mostrarToast('Marcanet devolvió la página del formulario. Intenta directamente en Marcanet.', 'warning');
-                marcanetState.results = [];
-            } else {
-                marcanetState.results = data.results || [];
-            }
-            renderizarResultadosMarcanet();
-            actualizarBotonesGuardar();
+            await verDetalleMarcanetDesdeResultado(0);
             return true;
         }
-
-        return false;
+        if ((mode === 'expediente' || mode === 'registro') && marcanetState.results.length === 0) {
+            marcanetState.lastError = 'Sin datos para el ' + mode + ' ' + valor;
+            if (!opts.silencioso) mostrarToast('No se encontraron datos para el ' + mode + ' ' + valor, 'warning');
+        }
+        renderizarResultadosMarcanet();
+        actualizarBotonesGuardar();
+        return true;
 
     } catch (e) {
         marcanetState.lastError = e.message;
-        console.error('Marcanet error:', e);
-        if (!opts.silencioso) mostrarToast('Error en Marcanet: ' + e.message, 'error');
+        console.error('Marcanet 2.0 error:', e);
+        if (!opts.silencioso) mostrarToast('Error en Marcanet 2.0: ' + e.message, 'error');
         return false;
+    } finally {
+        marcanetState.searching = false;
+        ocultarCargandoIMPI();
+    }
+}
+
+/** Las 100 siguientes de una búsqueda por titular (sin gastar otra búsqueda). */
+async function cargarMasMarcanet() {
+    if (!marcanetState.continuar || marcanetState.searching) return;
+    marcanetState.searching = true;
+    mostrarCargandoIMPI();
+    try {
+        var data = await proxyFetch('/marcanet2/pagina', {
+            method: 'POST', body: JSON.stringify({ continuar: marcanetState.continuar, pagina: (marcanetState.pagina || 1) + 1, porPagina: 100 })
+        });
+        marcanetState.pagina = (marcanetState.pagina || 1) + 1;
+        marcanetState.results = marcanetState.results.concat(data.results || []);
+        if (!data.hayMas) marcanetState.continuar = null;
+        renderizarResultadosMarcanet();
+    } catch (e) {
+        mostrarToast('Error al traer más resultados: ' + e.message, 'error');
     } finally {
         marcanetState.searching = false;
         ocultarCargandoIMPI();
@@ -2364,415 +2414,75 @@ function renderizarResultadosMarcanet() {
 
     if (detailSection) detailSection.style.display = 'none';
     section.style.display = '';
-    countEl.textContent = marcanetState.results.length + ' resultado' + (marcanetState.results.length !== 1 ? 's' : '');
+    var n = marcanetState.results.length, total = marcanetState.total || n;
+    countEl.textContent = (total > n ? n + ' de ' + total : n) + ' resultado' + (total !== 1 ? 's' : '');
 
-    if (marcanetState.results.length === 0) {
+    if (n === 0) {
         list.innerHTML = '<div class="empty-state"><span class="empty-icon">📋</span><h3>Sin resultados</h3><p>No se encontraron registros con los criterios proporcionados.</p>' +
-            '<p style="margin-top: 8px; font-size: 0.85em; color: var(--text-secondary);">Nota: Si Marcanet no responde, intenta directamente en <a href="https://acervomarcas.impi.gob.mx:8181/marcanet/vistas/common/home.pgi" target="_blank" rel="noopener">acervomarcas.impi.gob.mx</a></p></div>';
+            '<p style="margin-top: 8px; font-size: 0.85em; color: var(--text-secondary);">Si Marcanet 2.0 no responde, intenta directamente en <a href="' + MCN2_ORIGEN + '/" target="_blank" rel="noopener">marcanet2.impi.gob.mx</a></p></div>';
         return;
     }
 
+    var fonetica = marcanetState.searchMode === 'fonetica';
     var html = '';
     marcanetState.results.forEach(function(r, idx) {
-        // Intentar mapear las columnas a campos conocidos
-        var keys = Object.keys(r).filter(function(k) { return !k.startsWith('_'); });
-        var title = r['Denominación'] || r['denominacion'] || r['Marca'] || r['marca'] || r[keys[0]] || '';
-        var expediente = r['Expediente'] || r['No. Expediente'] || r['expediente'] || r['No. de Expediente'] || '';
-        var registro = r['Registro'] || r['No. Registro'] || r['registro'] || r['No. de Registro'] || '';
-        var clase = r['Clase'] || r['clase'] || r['Clase Niza'] || '';
-        var titular = r['Titular'] || r['titular'] || r['Nombre'] || '';
-        var status = r['Situación'] || r['Status'] || r['Estado'] || r['situacion'] || '';
-
-        var statusClass = '';
-        if (status) {
-            var sl = status.toLowerCase();
-            if (sl.indexOf('registr') >= 0 || sl.indexOf('concedi') >= 0) statusClass = 'impi-status-registered';
-            else if (sl.indexOf('trámite') >= 0 || sl.indexOf('tramite') >= 0) statusClass = 'impi-status-pending';
-            else statusClass = 'impi-status-cancelled';
-        }
-
-        // Recopilar campos adicionales no mapeados
-        var mappedKeys = ['Denominación', 'denominacion', 'Marca', 'marca',
-            'Expediente', 'No. Expediente', 'expediente', 'No. de Expediente',
-            'Registro', 'No. Registro', 'registro', 'No. de Registro',
-            'Clase', 'clase', 'Clase Niza',
-            'Titular', 'titular', 'Nombre',
-            'Situación', 'Status', 'Estado', 'situacion'];
-        var extraMeta = '';
-        keys.forEach(function(k) {
-            if (mappedKeys.indexOf(k) < 0 && r[k] && k !== keys[0]) {
-                extraMeta += '<span><strong>' + san(k) + ':</strong> ' + san(r[k]) + '</span>';
-            }
-        });
-
+        var situacion = situacionMcn2(r);
+        var titulares = (r.titulares || []).join(', ');
         html += '<div class="impi-result-card mcn-result-card" onclick="verDetalleMarcanetDesdeResultado(' + idx + ')">' +
             '<div class="impi-result-number">#' + (idx + 1) + '</div>' +
             '<div class="impi-result-info">' +
-                '<div class="impi-result-title">' + san(title || 'Sin denominación') + '</div>' +
-                (status ? '<span class="impi-status-badge ' + statusClass + '">' + san(status) + '</span>' : '') +
+                '<div class="impi-result-title">' + san(r.denominacion || 'Sin denominación') + '</div>' +
+                '<span class="impi-status-badge ' + claseEstatusIMPI(situacion) + '">' + san(situacion) + '</span>' +
                 '<div class="impi-result-meta">' +
-                    (expediente ? '<span><strong>Exp:</strong> ' + san(expediente) + '</span>' : '') +
-                    (registro ? '<span><strong>Reg:</strong> ' + san(registro) + '</span>' : '') +
-                    (clase ? '<span><strong>Clase:</strong> ' + san(clase) + '</span>' : '') +
+                    (r.e ? '<span><strong>Exp:</strong> ' + san(String(r.e)) + '</span>' : '') +
+                    (r.registro ? '<span><strong>Reg:</strong> ' + san(String(r.registro)) + '</span>' : '') +
+                    (r.clases ? '<span><strong>Clase:</strong> ' + san(r.clases) + '</span>' : '') +
+                    (r.vigencia ? '<span><strong>Vigencia:</strong> ' + san(fechaCortaMcn2(r.vigencia)) + '</span>' : '') +
+                    (fonetica && r.puntaje != null ? '<span><strong>Parecido:</strong> ' + san(String(Math.round(Number(r.puntaje)))) + '%</span>' : '') +
+                    (r.tipoSolicitud && !/^marca$/i.test(r.tipoSolicitud) ? '<span>' + san(r.tipoSolicitud) + '</span>' : '') +
                 '</div>' +
-                (titular ? '<div class="impi-result-owner"><strong>Titular:</strong> ' + san(titular) + '</div>' : '') +
-                (extraMeta ? '<div class="impi-result-meta" style="margin-top: 4px; font-size: 0.85em;">' + extraMeta + '</div>' : '') +
+                (titulares ? '<div class="impi-result-owner"><strong>Titular:</strong> ' + san(titulares) + '</div>' : '') +
                 '<div style="margin-top: 6px; font-size: 0.8em; color: var(--primary-color);">Click para ver expediente completo →</div>' +
             '</div></div>';
     });
+    if (marcanetState.continuar) {
+        html += '<div style="text-align:center;margin:12px 0"><button type="button" class="btn btn-sm btn-outline" onclick="cargarMasMarcanet()">Cargar 100 más</button></div>';
+    }
 
     list.innerHTML = html;
 }
 
-// ==================== Marcanet: VER DETALLE ====================
+// ==================== Marcanet 2.0: VER DETALLE ====================
 
 async function verDetalleMarcanetDesdeResultado(idx) {
     var r = marcanetState.results[idx];
     if (!r) return;
-
-    console.log('Marcanet result clicked:', JSON.stringify(r));
-
-    // Extraer datos del resultado para buscar detalle completo
-    // Intentar múltiples nombres de campo posibles
-    var expediente = r['Expediente'] || r['No. Expediente'] || r['expediente'] || r['No. de Expediente'] ||
-        r['No. Exp.'] || r['Exp.'] || r['No_Expediente'] || '';
-    var registro = r['Registro'] || r['No. Registro'] || r['registro'] || r['No. de Registro'] ||
-        r['No. Reg.'] || r['Reg.'] || r['No_Registro'] || '';
-    var link = r['_link_tr'] || '';
-    var jsParam = '';
-    var denominacion = r['Denominación'] || r['denominacion'] || r['Marca'] || r['marca'] || '';
-
-    for (var k in r) {
-        if (k.startsWith('_link_') && r[k] && !link) { link = r[k]; }
-        if (k.startsWith('_js_param_') && r[k] && !jsParam) { jsParam = r[k]; }
-    }
-
-    // Si no encontramos expediente/registro con nombres conocidos, buscar en TODOS los campos
-    // un valor que parezca número de expediente (5-8 dígitos)
-    if (!expediente && !registro) {
-        var keys = Object.keys(r).filter(function(k) { return !k.startsWith('_'); });
-        for (var i = 0; i < keys.length; i++) {
-            var val = String(r[keys[i]]).trim();
-            // Un número de 5-8 dígitos es probablemente un expediente
-            if (/^\d{5,8}$/.test(val)) {
-                expediente = val;
-                console.log('Marcanet: found likely expediente in field "' + keys[i] + '": ' + val);
-                break;
-            }
-        }
-    }
-
-    // Limpiar números
-    var expClean = expediente ? expediente.replace(/\D/g, '') : '';
-    var regClean = registro ? registro.replace(/\D/g, '') : '';
-
-    // Si no hay datos suficientes, al menos extraer la denominación
-    if (!expClean && !regClean && !link && !jsParam && !denominacion) {
-        // Tomar el primer valor no vacío como denominación
-        var keys2 = Object.keys(r).filter(function(k) { return !k.startsWith('_'); });
-        for (var j = 0; j < keys2.length; j++) {
-            if (r[keys2[j]] && String(r[keys2[j]]).trim().length > 2) {
-                denominacion = String(r[keys2[j]]).trim();
-                break;
-            }
-        }
-    }
-
     mostrarCargandoIMPI();
-
     try {
-        // Usar el endpoint full-detail que combina Marcanet + MARCia
-        var data = await proxyFetch('/marcanet/full-detail', {
-            method: 'POST',
-            body: JSON.stringify({
-                expediente: expClean,
-                registro: regClean,
-                link: link,
-                jsParam: jsParam,
-                denominacion: denominacion
-            })
-        });
-        console.log('Marcanet full-detail response:', data);
-        if (data.debug) console.log('Marcanet debug snippets:', data.debug);
-
-        // Renderizar con todos los datos disponibles
-        renderizarDetalleMarcanetCompleto(data, r);
-
+        var ficha = await fichaMcn2(claveMcn2(r));
+        renderizarDetalleMarcanetCompleto(unirMcn2(r, ficha.detalle, ficha.expediente), ficha.expediente);
     } catch (e) {
-        console.error('Full detail error:', e);
-        // Fallback: intentar endpoint simple
-        try {
-            if (expClean) {
-                var data2 = await proxyFetch('/marcanet/expediente', {
-                    method: 'POST',
-                    body: JSON.stringify({ expediente: expClean })
-                });
-                if (data2.detail && Object.keys(data2.detail).length > 0) {
-                    renderizarDetalleMarcanetCompleto({ detail: data2.detail, sources: ['marcanet-expediente'] }, r);
-                    return;
-                }
-            }
-        } catch (e2) { /* ignorar */ }
-        // Último fallback: mostrar datos del resultado
-        renderizarDetalleMarcanetCompleto({ detail: r, sources: ['resultado-local'] }, r);
+        console.error('Marcanet 2.0 detail error:', e);
+        mostrarToast('No se pudo abrir el expediente: ' + e.message, 'warning');
+        // Lo que sí se tiene: los datos de la lista.
+        renderizarDetalleMarcanetCompleto(r, null);
     } finally {
         ocultarCargandoIMPI();
     }
 }
 
-// Renderizar detalle completo con datos de múltiples fuentes
-function renderizarDetalleMarcanetCompleto(data, resultadoOriginal) {
+// La ficha en la pestaña de fonética y expedientes (la misma que en la de marcas).
+function renderizarDetalleMarcanetCompleto(r, exp) {
     // Lo que necesita el botón "➕ Cartera" de la cabecera.
-    marcanetState.detalleCartera = { data: data || {}, resultado: resultadoOriginal || {} };
+    marcanetState.detalleCartera = { mcn2: r || {}, expediente: exp || null };
     var botonCartera = document.getElementById('mcn-cartera-btn');
     if (botonCartera) botonCartera.style.display = typeof CARTERA_MARCAS !== 'undefined' ? '' : 'none';
     var section = document.getElementById('mcn-detail-section');
     var content = document.getElementById('mcn-detail-content');
     var resultsSection = document.getElementById('mcn-results-section');
     if (resultsSection) resultsSection.style.display = 'none';
-
-    var detail = data.detail || {};
-    var marcia = data.marcia || null;
-    var sources = data.sources || [];
-
-    var html = '';
-
-    // === SECCIÓN 1: Información de MARCia (si disponible, es la más completa) ===
-    if (marcia && marcia.details) {
-        var gi = marcia.details.generalInformation || {};
-        var tm = marcia.details.trademark || {};
-        var owners = (marcia.details.ownerInformation || {}).owners || [];
-        var prods = marcia.details.productsAndServices || [];
-        var avisos = marcia.details.avisos || [];
-        var history = (marcia.historyData || {}).historyRecords || [];
-        var result = marcia.result || {};
-
-        // Imagen de MARCia (TrademarkVision)
-        if (tm.image || result.image) {
-            html += '<div style="text-align: center; margin-bottom: 16px;">' +
-                '<img src="' + attr(urlImagenSegura(tm.image || result.image)) + '" style="max-width: 250px; max-height: 250px; border-radius: 8px; border: 2px solid var(--primary-color); padding: 4px; background: white;" onerror="this.style.display=\'none\'">' +
-                '</div>';
-        }
-
-        // Título/Denominación
-        var titulo = gi.title || result.title || '';
-        if (titulo) {
-            html += '<h2 style="text-align: center; margin-bottom: 4px; color: var(--primary-color);">' + san(titulo) + '</h2>';
-        }
-
-        // Status badge
-        var status = result.status || '';
-        if (status) {
-            var statusClass = '';
-            var sl = status.toLowerCase();
-            if (sl.indexOf('registr') >= 0 || sl.indexOf('concedi') >= 0) statusClass = 'impi-status-registered';
-            else if (sl.indexOf('trámite') >= 0 || sl.indexOf('tramite') >= 0) statusClass = 'impi-status-pending';
-            else statusClass = 'impi-status-cancelled';
-            html += '<div style="text-align: center; margin-bottom: 16px;"><span class="impi-status-badge ' + statusClass + '" style="font-size: 1em; padding: 4px 12px;">' + san(status) + '</span></div>';
-        }
-
-        // Información General
-        html += '<div class="mcn-section"><h3 class="mcn-section-title">Información General</h3>';
-        html += '<table class="mcn-detail-table">';
-        var giFields = [
-            ['Denominación', gi.title],
-            ['Tipo de Solicitud', gi.appType],
-            ['No. de Expediente', gi.applicationNumber],
-            ['No. de Registro', gi.registrationNumber],
-            ['Fecha de Presentación', gi.applicationDate],
-            ['Fecha de Registro', gi.registrationDate],
-            ['Fecha de Vencimiento', gi.expiryDate],
-            ['Estatus', status]
-        ];
-        giFields.forEach(function(f) {
-            if (f[1]) html += '<tr><td class="mcn-detail-label">' + san(f[0]) + '</td><td class="mcn-detail-value">' + san(f[1]) + '</td></tr>';
-        });
-
-        // Clases de Niza
-        if (result.classes && result.classes.length > 0) {
-            html += '<tr><td class="mcn-detail-label">Clases de Niza</td><td class="mcn-detail-value">' + san(result.classes.join(', ')) + '</td></tr>';
-        }
-
-        // Códigos de Viena
-        if (tm.viennaCodes && tm.viennaCodes.length > 0) {
-            html += '<tr><td class="mcn-detail-label">Códigos de Viena</td><td class="mcn-detail-value">' + san(tm.viennaCodes.join(', ')) + '</td></tr>';
-        }
-
-        html += '</table></div>';
-
-        // Titulares
-        if (owners.length > 0) {
-            html += '<div class="mcn-section"><h3 class="mcn-section-title">Titular(es)</h3>';
-            html += '<table class="mcn-detail-table">';
-            owners.forEach(function(owner, i) {
-                var ownerName = owner.name || owner.nombre || '';
-                var ownerType = owner.type || owner.tipo || '';
-                if (ownerName) {
-                    html += '<tr><td class="mcn-detail-label">' + san(ownerType || ('Titular ' + (i + 1))) + '</td><td class="mcn-detail-value">' + san(ownerName) + '</td></tr>';
-                }
-                if (owner.address) html += '<tr><td class="mcn-detail-label">Domicilio</td><td class="mcn-detail-value">' + san(owner.address) + '</td></tr>';
-                if (owner.country) html += '<tr><td class="mcn-detail-label">País</td><td class="mcn-detail-value">' + san(owner.country) + '</td></tr>';
-            });
-            html += '</table></div>';
-        }
-
-        // Productos y Servicios
-        if (prods.length > 0) {
-            html += '<div class="mcn-section"><h3 class="mcn-section-title">Productos y Servicios</h3>';
-            prods.forEach(function(ps) {
-                var claseNum = ps.classNumber || ps.niceClass || ps['class'] || '';
-                var desc = ps.description || ps.goodsServices || ps.productos || '';
-                if (desc) {
-                    html += '<div class="mcn-products-item">';
-                    if (claseNum) html += '<strong>Clase ' + san(String(claseNum)) + ':</strong> ';
-                    html += '<span>' + san(desc) + '</span>';
-                    html += '</div>';
-                }
-            });
-            html += '</div>';
-        }
-
-        // Avisos
-        if (avisos.length > 0) {
-            html += '<div class="mcn-section"><h3 class="mcn-section-title">Avisos / Publicaciones</h3>';
-            html += '<table class="mcn-detail-table">';
-            avisos.forEach(function(aviso) {
-                for (var ak in aviso) {
-                    if (aviso[ak]) html += '<tr><td class="mcn-detail-label">' + san(ak) + '</td><td class="mcn-detail-value">' + san(String(aviso[ak])) + '</td></tr>';
-                }
-            });
-            html += '</table></div>';
-        }
-
-        // Historial
-        if (history.length > 0) {
-            html += '<div class="mcn-section"><h3 class="mcn-section-title">Historial del Expediente</h3>';
-            html += '<div class="mcn-history-list">';
-            history.forEach(function(h) {
-                html += '<div class="mcn-history-item">';
-                if (h.date || h.fecha) html += '<span class="mcn-history-date">' + san(h.date || h.fecha) + '</span>';
-                if (h.description || h.descripcion || h.action) html += '<span class="mcn-history-desc">' + san(h.description || h.descripcion || h.action) + '</span>';
-                // Mostrar todos los campos adicionales del historial
-                for (var hk in h) {
-                    if (hk !== 'date' && hk !== 'fecha' && hk !== 'description' && hk !== 'descripcion' && hk !== 'action' && h[hk]) {
-                        html += '<span class="mcn-history-extra"><em>' + san(hk) + ':</em> ' + san(String(h[hk])) + '</span>';
-                    }
-                }
-                html += '</div>';
-            });
-            html += '</div></div>';
-        }
-    }
-
-    // === SECCIÓN 2: Datos de Marcanet (complementarios o únicos) ===
-    var marcanetKeys = Object.keys(detail).filter(function(k) { return !k.startsWith('_'); });
-    if (marcanetKeys.length > 0) {
-        // Si ya mostramos MARCia, agregar como sección adicional
-        if (marcia && marcia.details) {
-            html += '<div class="mcn-section"><h3 class="mcn-section-title">Datos adicionales (Marcanet)</h3>';
-        } else {
-            // Marcanet es la única fuente
-            // Imagen
-            if (detail._imagen) {
-                html += '<div style="text-align: center; margin-bottom: 16px;">' +
-                    '<img src="' + attr(urlImagenSegura(detail._imagen)) + '" style="max-width: 250px; max-height: 250px; border-radius: 8px; border: 2px solid var(--primary-color); padding: 4px; background: white;" onerror="this.style.display=\'none\'">' +
-                    '</div>';
-            }
-            if (detail._titulo) {
-                html += '<h2 style="text-align: center; margin-bottom: 16px; color: var(--primary-color);">' + san(detail._titulo) + '</h2>';
-            }
-            html += '<div class="mcn-section"><h3 class="mcn-section-title">Información del Expediente</h3>';
-        }
-
-        html += '<table class="mcn-detail-table">';
-
-        // Campos ordenados primero
-        var camposOrdenados = [
-            'Denominación', 'denominacion', 'Marca',
-            'No. Expediente', 'Expediente', 'expediente', 'Número de expediente',
-            'No. Registro', 'Registro', 'registro', 'Número de registro',
-            'Situación', 'Status', 'Estado', 'situacion',
-            'Tipo de marca', 'Tipo de solicitud', 'Tipo',
-            'Clase', 'clase', 'Clase Niza', 'Clase(s)',
-            'Titular', 'titular', 'Nombre', 'Datos del titular',
-            'Apoderado', 'apoderado', 'Representante',
-            'Fecha de presentación', 'Fecha presentación',
-            'Fecha de concesión', 'Fecha concesión',
-            'Fecha de vigencia', 'Vigencia',
-            'Fecha de publicación de la solicitud',
-            'Fecha de publicación del registro',
-            'Fecha de inicio de uso',
-            'Productos y/o servicios', 'Productos', 'Servicios',
-            'Número de registro internacional',
-            'Código de la clasificación de Viena',
-            'Leyendas y figuras no reservables',
-            'Aviso comercial', 'Nombre comercial',
-            'País de origen', 'Domicilio',
-            'Observaciones', 'Notas'
-        ];
-
-        var mostrados = {};
-        camposOrdenados.forEach(function(campo) {
-            if (detail[campo] && !mostrados[campo]) {
-                html += '<tr><td class="mcn-detail-label">' + san(campo) + '</td><td class="mcn-detail-value">' + san(detail[campo]) + '</td></tr>';
-                mostrados[campo] = true;
-            }
-        });
-
-        // Todos los campos restantes
-        for (var k in detail) {
-            if (!k.startsWith('_') && !mostrados[k] && detail[k]) {
-                html += '<tr><td class="mcn-detail-label">' + san(k) + '</td><td class="mcn-detail-value">' + san(detail[k]) + '</td></tr>';
-            }
-        }
-        html += '</table></div>';
-    }
-
-    // === SECCIÓN 3: Datos del resultado original (si hay campos que no aparecieron) ===
-    if (resultadoOriginal) {
-        var extraFields = [];
-        for (var rk in resultadoOriginal) {
-            if (!rk.startsWith('_') && resultadoOriginal[rk] && !detail[rk]) {
-                extraFields.push([rk, resultadoOriginal[rk]]);
-            }
-        }
-        if (extraFields.length > 0) {
-            html += '<div class="mcn-section"><h3 class="mcn-section-title">Datos del resultado</h3>';
-            html += '<table class="mcn-detail-table">';
-            extraFields.forEach(function(f) {
-                html += '<tr><td class="mcn-detail-label">' + san(f[0]) + '</td><td class="mcn-detail-value">' + san(f[1]) + '</td></tr>';
-            });
-            html += '</table></div>';
-        }
-    }
-
-    // === Links directos ===
-    var expNum = detail['No. Expediente'] || detail['Expediente'] || detail['expediente'] ||
-        (resultadoOriginal && (resultadoOriginal['Expediente'] || resultadoOriginal['No. Expediente'] || resultadoOriginal['expediente'])) || '';
-    var regNum = detail['No. Registro'] || detail['Registro'] || detail['registro'] ||
-        (resultadoOriginal && (resultadoOriginal['Registro'] || resultadoOriginal['No. Registro'] || resultadoOriginal['registro'])) || '';
-
-    html += '<div style="text-align: center; margin-top: 16px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">';
-    if (expNum) {
-        var expClean = expNum.replace(/\D/g, '');
-        var infoB64 = btoa('1|1|1985|' + expClean);
-        html += '<a href="' + attr('https://acervomarcas.impi.gob.mx:8181/marcanet/UCMServlet?info=' + encodeURIComponent(infoB64)) + '" ' +
-            'target="_blank" rel="noopener" class="btn btn-sm btn-outline">↗️ Ver expediente en Marcanet</a>';
-    }
-    html += '</div>';
-
-    // Fuentes de datos
-    if (sources.length > 0) {
-        html += '<div style="text-align: center; margin-top: 12px; font-size: 0.8em; color: var(--text-secondary);">Fuentes: ' + san(sources.join(', ')) + '</div>';
-    }
-
-    content.innerHTML = html;
+    content.innerHTML = htmlFichaMcn2(r, exp);
     section.style.display = '';
-}
-
-// Compatibilidad: función legacy para cuando se llama sin datos de MARCia
-function renderizarDetalleMarcanet(detail) {
-    renderizarDetalleMarcanetCompleto({ detail: detail, sources: ['marcanet'] }, null);
 }
 
 function cerrarDetalleMarcanet() {

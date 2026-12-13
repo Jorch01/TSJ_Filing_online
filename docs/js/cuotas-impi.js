@@ -2,7 +2,7 @@
  * Límites del plan gratuito en las herramientas del IMPI.
  *
  *   - Estudio de viabilidad de marca: 2 en total.
- *   - Búsquedas en MARCia, Marcanet, SIGA y "buscar en las 3": 5 al mes.
+ *   - Búsquedas en Marcanet 2.0 (por nombre y fonética), SIGA y "buscar en las 3": 5 al mes.
  *   - Con Premium, sin límite.
  *
  * La cuenta que vale es la del proxy del IMPI (docs/proxy/impi-proxy-worker.js,
@@ -256,7 +256,7 @@
                 '<h3>' + (tipo === 'viabilidad' ? 'Ya usaste tus 2 estudios de viabilidad gratuitos' : 'Ya usaste tus 5 búsquedas del IMPI de este mes') + '</h3>' +
                 '<p>' + (tipo === 'viabilidad'
                     ? 'El estudio de viabilidad de marca incluye 2 estudios sin costo. Para hacer más, activa Premium.'
-                    : 'El plan gratuito incluye 5 búsquedas al mes en MARCia, Marcanet y SIGA. El mes próximo vuelves a tener 5; con Premium no hay límite.') + '</p>' +
+                    : 'El plan gratuito incluye 5 búsquedas al mes en Marcanet 2.0 y SIGA. El mes próximo vuelves a tener 5; con Premium no hay límite.') + '</p>' +
                 (precio ? '<p>Premium ' + precio + '.</p>' : '') +
                 '<p class="text-muted" style="font-size:0.8rem">El límite se cuenta por equipo: cambiar de navegador o borrar los datos no lo reinicia.</p>' +
             '</div>';

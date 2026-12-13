@@ -141,7 +141,7 @@
     const RIESGOS = ['alto', 'medio', 'propia', 'bajo'];
 
     // Va en el formulario, en el reporte, en el resumen y en el CSV.
-    const AVISO_VIABILIDAD = 'Los resultados de este estudio dependen por completo de búsquedas en sistemas externos (MARCia, Marcanet y SIGA del IMPI), ' +
+    const AVISO_VIABILIDAD = 'Los resultados de este estudio dependen por completo de búsquedas en sistemas externos (Marcanet 2.0 y SIGA del IMPI), ' +
         'que pueden estar incompletos, desactualizados o fallar. Por eso nunca son concluyentes: antes de usar esta información para un trámite de registro, ' +
         'consulta siempre a un especialista en propiedad industrial.';
 
@@ -849,15 +849,15 @@
         if (entrada.tipo && entrada.tipo !== 'nominativa') {
             obs.push({ nivel: 'info', texto: entrada.conLogotipo
                 ? 'El parecido y el riesgo se calculan solo con la parte en palabras. Los logotipos parecidos se buscaron aparte, por imagen, y se listan sin calificar.'
-                : 'El estudio compara solo la parte en palabras. Para el diseño haz también la búsqueda por imagen en MARCia (o agrega el logotipo al estudio).' });
+                : 'El estudio compara solo la parte en palabras. Para el diseño haz también la búsqueda por imagen en Marcanet 2.0 (o agrega el logotipo al estudio).' });
         }
         return obs;
     }
 
     // ---- El logotipo ----
 
-    // Por cada clase del estudio, los primeros que da MARCia en su búsqueda
-    // por imagen (los ordena del más parecido al menos parecido).
+    // Por cada clase del estudio, los primeros que da la búsqueda por imagen
+    // (Marcanet 2.0, antes MARCia: los ordena del más parecido al menos parecido).
     const LOGO_POR_CLASE = 12;
 
     /** dd/mm/aaaa (MARCia a veces sin ceros: 13/8/2020) → aaaa-mm-dd, o ''. */
@@ -868,18 +868,25 @@
 
     /**
      * Lo que encontró la búsqueda por imagen, una vez por marca: en qué lugar
-     * la puso MARCia (el mejor, si salió en varias clases del estudio) y en qué
-     * clases. MARCia no mide el parecido, así que aquí no se califica: solo se
-     * ordena como ella. crudo.logotipo: { ok, error, indexacion, miniatura,
-     * subida, lotes: [{ clase, total, resultados }] }. null si no hubo logotipo.
+     * la puso el IMPI (el mejor, si salió en varias clases del estudio) y en
+     * qué clases. Su puntaje no es una medida de confusión, así que aquí no se
+     * califica: solo se ordena como él. crudo.logotipo: { ok, error,
+     * indexacion, miniatura, lotes: [{ clase, total, resultados }] }; los
+     * resultados son de Marcanet 2.0 (con «e») o, en estudios viejos, de
+     * MARCia. null si no hubo logotipo.
      */
-    function resumenLogotipo(c) {
+    function resumenLogotipo(c, ahora) {
         if (!c) return null;
         const marcas = [];
         for (const lote of c.lotes || []) {
             const clase = Number(lote.clase) || null;
             (lote.resultados || []).slice(0, LOGO_POR_CLASE).forEach((r, i) => {
-                const m = desdeMARCia(r || {}, null);
+                const mcn2 = r && Number(r.e) > 0;
+                const m = mcn2 ? desdeMarcanet2(r, ahora) : desdeMARCia(r || {}, null);
+                if (mcn2) {
+                    m.id = m.clave;
+                    m.imagen = typeof r.imagen === 'string' && /^https:\/\/[a-z0-9]+\.cloudfront\.net\//i.test(r.imagen) ? r.imagen : '';
+                }
                 const clave = m.id || m.expediente || m.registro || normalizarMarca(m.titulo);
                 if (!clave) return;
                 const ya = marcas.find(x => x.clave === clave);
@@ -911,13 +918,13 @@
         };
     }
 
-    /** El aviso sobre el índice de imágenes de MARCia, para el reporte y el PDF. */
+    /** El aviso sobre lo reciente en la búsqueda por imagen, para el reporte y el PDF. */
     function avisoIndiceLogotipo(L) {
         if (!L) return '';
         return (L.indexacion ? 'MARCia declara como su última indexación el «' + L.indexacion + '»' +
                 (L.masReciente ? ' y, entre estos resultados, la solicitud más reciente es del ' + L.masReciente : '') + '. '
             : L.masReciente ? 'Entre estos resultados, la solicitud más reciente es del ' + L.masReciente + '. ' : '') +
-            'Las solicitudes más recientes podrían no estar en su búsqueda por imagen.';
+            'Las solicitudes más recientes podrían no estar en la búsqueda por imagen.';
     }
 
     // ---- El dictamen ----
@@ -1214,7 +1221,7 @@
             fichasSIGA: (crudo.siga || []).map(f => f.fichaId).filter(x => x != null).sort(),
             // La búsqueda por imagen, si se hizo con un logotipo. No entra en el
             // dictamen: MARCia no dice cuánto se parecen.
-            logotipo: resumenLogotipo(crudo.logotipo)
+            logotipo: resumenLogotipo(crudo.logotipo, ahora)
         };
         reporte.recomendaciones = recomendaciones(reporte);
         return reporte;
@@ -1282,14 +1289,14 @@
         const L = rep.logotipo;
         if (L && L.ok) {
             r.push((L.marcas.length
-                ? 'Revisa a ojo los ' + L.marcas.length + ' logotipo' + (L.marcas.length === 1 ? '' : 's') + ' que MARCia puso como más parecidos al tuyo en tus clases: los ordena por parecido, pero no dice cuánto se parecen, y el estudio no los califica.'
+                ? 'Revisa a ojo los ' + L.marcas.length + ' logotipo' + (L.marcas.length === 1 ? '' : 's') + ' que la búsqueda por imagen puso como más parecidos al tuyo en tus clases: los ordena por parecido, pero no dice si se confunden, y el estudio no los califica.'
                 : 'La búsqueda por imagen no devolvió logotipos en tus clases.') +
                 ' Complementa con una búsqueda por los códigos de Viena de tu diseño: ' + avisoIndiceLogotipo(L).replace(/\.$/, '') + '.');
         } else if (L) {
             r.push('La búsqueda del logotipo por imagen no respondió' + (L.error ? ' (' + L.error + ')' : '') +
-                ': usa «Reintentar lo que faltó» o búscalo en la pestaña MARCia antes de presentar.');
+                ': usa «Reintentar lo que faltó» o búscalo en la pestaña Marcas (por logotipo) antes de presentar.');
         } else if (rep.entrada.tipo && rep.entrada.tipo !== 'nominativa') {
-            r.push('Haz la búsqueda figurativa (por imagen) en MARCia para el diseño de la marca, o agrega el logotipo al estudio.');
+            r.push('Haz la búsqueda figurativa (por imagen) en Marcanet 2.0 para el diseño de la marca, o agrega el logotipo al estudio.');
         }
         if (rep.dictamen.parcial) {
             const falto = queFalto(rep.fuentes);
@@ -1361,11 +1368,11 @@
         }
         const L = rep.logotipo;
         if (L) {
-            lineas.push('', 'LOGOTIPOS PARECIDOS (MARCia, búsqueda por imagen; sin calificar)');
+            lineas.push('', 'LOGOTIPOS PARECIDOS (búsqueda por imagen; sin calificar)');
             if (!L.ok) lineas.push('• La búsqueda por imagen no respondió' + (L.error ? ': ' + L.error : '') + '.');
-            else if (!L.marcas.length) lineas.push('• MARCia no devolvió logotipos en las clases del estudio.');
+            else if (!L.marcas.length) lineas.push('• La búsqueda por imagen no devolvió logotipos en las clases del estudio.');
             for (const m of (L.ok ? L.marcas : []).slice(0, 15)) {
-                lineas.push('• ' + m.lugar + '.º en MARCia: ' + (m.titulo || 'Sin denominación') + ' — clase ' + (m.clases.join(', ') || '¿?') +
+                lineas.push('• ' + m.lugar + '.º lugar: ' + (m.titulo || 'Sin denominación') + ' — clase ' + (m.clases.join(', ') || '¿?') +
                     (m.registro ? ', Reg. ' + m.registro : m.expediente ? ', Exp. ' + m.expediente : '') +
                     (m.estado ? ', ' + m.estado : '') + (m.titulares.length ? ', ' + m.titulares[0] : '') + '.');
             }
@@ -1446,7 +1453,7 @@
                                 '<span class="vb-logo-vista" id="vb-logo-vista" hidden><img id="vb-logo-img" alt="El logotipo del estudio"><span id="vb-logo-nombre"></span>' +
                                     '<button type="button" class="btn btn-sm btn-secondary" data-vb="logo-quitar" aria-label="Quitar el logotipo">✕</button></span>' +
                             '</div>' +
-                            '<small class="vb-ayuda">Con la imagen, el estudio busca también en MARCia los logotipos más parecidos en tus clases (puedes arrastrarla o pegarla). MARCia solo los ordena por parecido: el estudio no los califica.</small>' +
+                            '<small class="vb-ayuda">Con la imagen, el estudio busca también en Marcanet 2.0 los logotipos más parecidos en tus clases (puedes arrastrarla o pegarla). Solo se ordenan por parecido: el estudio no los califica.</small>' +
                         '</div>' +
                         '<div class="form-group"><label for="vb-clase-agregar">Clases de Niza * <small>(hasta ' + MAX_CLASES + ')</small></label>' +
                             '<div class="vb-clases"><div id="vb-clases-elegidas" class="vb-chips" aria-live="polite"></div>' +
@@ -1635,170 +1642,29 @@
 
     // ---- Consultas ----
 
-    function consultaMARCia(titulo, opcion) {
-        return {
-            title: titulo, titleOption: opcion, name: null, number: null, date: null, status: [], classes: [],
-            codes: [], indicators: [], markType: [], appType: [], goodsAndServices: '', wordSet: { l: null, op: 'AND', r: null }
-        };
-    }
-
-    function esErrorSesion(e) {
-        return typeof global.esErrorDeSesionMARCia === 'function' ? global.esErrorDeSesionMARCia(e) : /no active session|HTTP 401/i.test((e && e.message) || '');
-    }
+    // Un 402 es el límite del plan: eso no se reintenta.
+    const esLimite = (e) => /Límite del plan gratuito/.test((e && e.message) || '');
+    const esperar = (ms) => new Promise(r => setTimeout(r, ms));
 
     /**
-     * Registra una búsqueda en MARCia y trae lo que interesa: la primera
-     * página sin filtro (si se pide) y, para cada clase que importa y en la
-     * que MARCia dice que hay resultados, la página de esa clase. Así cada
-     * antecedente llega con su clase aunque MARCia no la ponga en la lista.
-     */
-    // MARCia entrega 100 por página. En las clases pedidas se leen hasta 3
-    // páginas: con palabras comunes («luna» tiene 263 marcas en la 43) la
-    // primera se queda corta. En las relacionadas basta la primera.
-    const PAGINAS_MARCIA = 3;
-
-    async function buscarEnMARCia(consulta, clases, sinFiltro, clasesProfundas) {
-        const profundas = (clasesProfundas || []).map(String);
-        const intento = async () => {
-            const registro = await global.proxyFetch('/marcia/search', {
-                method: 'POST', body: JSON.stringify({ _type: 'Search$Structured', images: [], query: consulta })
-            });
-            const pedir = (filtro, pagina) => global.proxyFetch('/marcia/results', {
-                method: 'POST',
-                body: JSON.stringify({ searchId: registro.id, pageSize: 100, pageNumber: pagina || 0, statusFilter: [], viennaCodeFilter: [], niceClassFilter: filtro })
-            });
-            const primera = await pedir([]);
-            const lotes = sinFiltro ? [{ clase: null, resultados: primera.resultPage || [] }] : [];
-            const agregados = (primera.aggregates && primera.aggregates.NICE_CLASSES) || [];
-            // Si falla una clase, se repite una vez; si sigue fallando, las
-            // demás clases no se pierden por ella.
-            const fallos = [];
-            for (const c of clases) {
-                if (agregados.length) {
-                    const a = agregados.find(x => String(x.key) === String(c));
-                    if (!a || !a.docCount) continue;
-                }
-                let r;
-                try {
-                    r = await pedir([String(c)]);
-                } catch (e) {
-                    if (esErrorSesion(e) || esLimite(e)) throw e;
-                    try {
-                        await esperar(1000);
-                        r = await pedir([String(c)]);
-                    } catch (e2) {
-                        if (esErrorSesion(e2) || esLimite(e2)) throw e2;
-                        fallos.push(c);
-                        continue;
-                    }
-                }
-                const resultados = (r.resultPage || []).slice();
-                const total = r.totalResults || 0;
-                if (profundas.includes(String(c))) {
-                    for (let pagina = 1; pagina < PAGINAS_MARCIA && resultados.length < total; pagina++) {
-                        const mas = (await pedir([String(c)], pagina)).resultPage || [];
-                        if (!mas.length) break;
-                        resultados.push(...mas);
-                    }
-                }
-                lotes.push({ clase: c, resultados });
-            }
-            return { total: primera.totalResults || registro.count || 0, lotes, fallos };
-        };
-        try {
-            return await intento();
-        } catch (e) {
-            if (!esErrorSesion(e)) throw e;
-            await global.proxyFetch('/marcia/csrf');
-            return await intento();
-        }
-    }
-
-    async function consultarMARCia(entrada, crudo, distintivas, comodines) {
-        comodines = comodines || [];
-        const clasesRevisar = entrada.clases.concat(clasesRelacionadas(entrada.clases));
-        const fuente = crudo.fuentes.MARCia = { ok: false, total: 0, error: '', consultas: 0, fallidas: 0 };
-        let alguna = false;
-        try {
-            await global.proxyFetch('/marcia/csrf');
-        } catch (e) {
-            fuente.error = e.message;
-            for (const id of ['m-similar', 'm-identica'].concat(distintivas.map((_, i) => 'm-palabra-' + i), comodines.map((_, i) => 'm-comodin-' + i))) marcar(id, 'error', e.message);
-            return;
-        }
-        const correr = async (id, consulta, clases, sinFiltro) => {
-            fuente.consultas++;
-            const intento = () => buscarEnMARCia(consulta, clases, sinFiltro, entrada.clases);
-            try {
-                let r;
-                try {
-                    r = await intento();
-                } catch (e) {
-                    if (esLimite(e)) throw e;
-                    // MARCia a veces falla una búsqueda suelta (responde vacío):
-                    // una vez más, tras una pausa.
-                    marcar(id, 'espera', 'falló; se repite en 2 s');
-                    await esperar(2000);
-                    r = await intento();
-                }
-                crudo.marcia.push(...r.lotes);
-                const n = r.lotes.reduce((s, l) => s + l.resultados.length, 0);
-                fuente.total += n;
-                alguna = true;
-                if (r.fallos.length) {
-                    fuente.fallidas++;
-                    fuente.error = fuente.error || 'faltaron las clases ' + r.fallos.join(', ');
-                    marcar(id, 'error', r.total + ' en total; faltaron las clases ' + r.fallos.join(', '));
-                } else {
-                    marcar(id, 'ok', r.total + ' en total');
-                }
-            } catch (e) {
-                fuente.fallidas++;
-                const msg = /JSON/.test(e.message) ? 'MARCia respondió vacío' : e.message;
-                fuente.error = fuente.error || msg;
-                marcar(id, 'error', msg);
-            }
-        };
-        await correr('m-similar', consultaMARCia(entrada.denominacion, 'similar'), clasesRevisar, false);
-        await correr('m-identica', consultaMARCia(entrada.denominacion, ''), [], true);
-        for (let i = 0; i < distintivas.length; i++) {
-            await correr('m-palabra-' + i, consultaMARCia(distintivas[i], 'similar'), entrada.clases, false);
-        }
-        for (let i = 0; i < comodines.length; i++) {
-            await correr('m-comodin-' + i, consultaMARCia(comodines[i], ''), clasesRevisar, false);
-        }
-        // Si alguna búsqueda falló, MARCia respondió a medias: lo que trajo
-        // cuenta, pero el dictamen lo dice y se puede reintentar.
-        fuente.ok = alguna && !fuente.fallidas;
-        fuente.parcial = alguna && fuente.fallidas > 0;
-        if (fuente.parcial) fuente.error = fuente.fallidas + ' de ' + fuente.consultas + ' búsquedas fallaron (' + fuente.error + ')';
-    }
-
-    /**
-     * El logotipo en MARCia: se sube (impi-search.js lo sube y da el recorte
-     * que propone MARCia), se busca por imagen y se leen, en cada clase del
-     * estudio, los primeros LOGO_POR_CLASE (MARCia los da del más parecido al
-     * menos parecido). Si falla, se repite una vez con una sesión nueva.
+     * El logotipo en Marcanet 2.0: una búsqueda por imagen en las clases del
+     * estudio (la imagen va en base64: impi-search.js la prepara) y, en cada
+     * clase, los primeros LOGO_POR_CLASE, del más al menos parecido. Si falla,
+     * se repite una vez.
      */
     async function consultarLogotipo(entrada, crudo, logo) {
-        const c = crudo.logotipo = { ok: false, error: '', indexacion: null, miniatura: logo.miniatura || '', subida: null, lotes: [] };
+        const c = crudo.logotipo = { ok: false, error: '', indexacion: null, miniatura: logo.miniatura || '', lotes: [] };
         const intento = async () => {
-            const sesion = await global.proxyFetch('/marcia/csrf');
-            if (sesion && sesion.indexacion) c.indexacion = String(sesion.indexacion).slice(0, 40);
-            const subido = await global.subirLogotipoMARCia(logo.blob);
-            c.subida = subido.subida;
-            const registro = await global.proxyFetch('/marcia/search', {
-                method: 'POST', body: JSON.stringify({ _type: 'Search$Quick', query: '', images: subido.images })
+            const imagen = await global.subirLogotipoMARCia(logo.blob);
+            const data = await global.proxyFetch('/marcanet2/figurativa', {
+                method: 'POST', body: JSON.stringify({ imagen, clases: entrada.clases, porPagina: Math.min(100, LOGO_POR_CLASE * 4 * Math.max(1, entrada.clases.length)) })
             });
-            const lotes = [];
-            for (const clase of entrada.clases) {
-                const r = await global.proxyFetch('/marcia/results', {
-                    method: 'POST',
-                    body: JSON.stringify({ searchId: registro.id, pageSize: LOGO_POR_CLASE, pageNumber: 0, statusFilter: [], viennaCodeFilter: [], niceClassFilter: [String(clase)] })
-                });
-                lotes.push({ clase, total: r.totalResults || 0, resultados: (r.resultPage || []).slice(0, LOGO_POR_CLASE) });
-            }
-            return lotes;
+            if (!data || data.error || !Array.isArray(data.results)) throw new Error((data && data.error) || 'respondió sin resultados legibles');
+            // Llegan del más al menos parecido: cada clase del estudio, con los suyos.
+            return entrada.clases.map(clase => {
+                const suyos = data.results.filter(r => numeros(r.clases).includes(Number(clase)));
+                return { clase, total: suyos.length, resultados: suyos.slice(0, LOGO_POR_CLASE) };
+            });
         };
         try {
             if (typeof global.subirLogotipoMARCia !== 'function') throw new Error('la búsqueda por logotipo no está disponible');
@@ -1816,135 +1682,10 @@
             const n = lotes.reduce((t, l) => t + l.resultados.length, 0);
             marcar('m-logo', 'ok', n + ' para revisar a ojo');
         } catch (e) {
-            c.error = /JSON/.test(e.message) ? 'MARCia respondió vacío' : e.message;
+            if (esLimite(e)) throw e;
+            c.error = /JSON/.test(e.message) ? 'Marcanet 2.0 respondió vacío' : e.message;
             marcar('m-logo', 'error', c.error);
         }
-    }
-
-    // El proxy guarda una sesión con Marcanet por navegador. Si esa sesión se
-    // atora (búsquedas y fichas llegan vacías una y otra vez), otra nueva lo
-    // resuelve: se pide con otro identificador de cliente.
-    let clienteMarcanet = null;
-    function sesionNuevaMarcanet() {
-        const base = (typeof global.obtenerClientId === 'function' ? String(global.obtenerClientId()) : 'cliente')
-            .replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'cliente';
-        clienteMarcanet = base + '-m' + Date.now().toString(36);
-    }
-    const cabecerasMarcanet = () => (clienteMarcanet ? { 'X-IMPI-Client': clienteMarcanet } : {});
-    // Un 402 es el límite del plan: eso no se reintenta.
-    const esLimite = (e) => /Límite del plan gratuito/.test((e && e.message) || '');
-
-    // Cuántos resultados se le piden a la fonética de Marcanet. Su página trae
-    // 10; el proxy lee las siguientes hasta juntar estos.
-    const MAX_MARCANET = 60;
-    // Marcanet a veces responde vacía en un segundo: con la sesión recién
-    // abierta o todavía ocupada con la búsqueda anterior. Medido en vivo, una
-    // de cada ocho búsquedas; casi todas se recuperan si se espera un poco.
-    const PAUSAS_MARCANET = [3000, 5000];
-    const esperar = (ms) => new Promise(r => setTimeout(r, ms));
-
-    /**
-     * La fonética de Marcanet no filtra por clase: con la 25 o con la 43
-     * devuelve las mismas marcas, cada una con su clase. Basta una consulta.
-     */
-    async function consultarMarcanet(entrada, crudo) {
-        const fuente = crudo.fuentes.Marcanet = { ok: false, total: 0, error: '' };
-        const pedir = async () => {
-            try {
-                return await global.proxyFetch('/marcanet/fonetica', {
-                    method: 'POST', headers: cabecerasMarcanet(),
-                    body: JSON.stringify({ denominacion: entrada.denominacion, clase: String(entrada.clases[0]), maxResultados: MAX_MARCANET })
-                });
-            } catch (e) {
-                if (esLimite(e)) throw e;
-                return { error: e.message };
-            }
-        };
-        try {
-            let data = await pedir();
-            for (let i = 0; i < PAUSAS_MARCANET.length; i++) {
-                if (data && !data.error && !data.isFormPage && (data.results || []).length) break;
-                // El último intento, con una sesión nueva: si la del navegador
-                // se atoró, insistir con ella no sirve.
-                const ultimo = i === PAUSAS_MARCANET.length - 1;
-                marcar('mcn', 'espera', (data && data.error ? 'falló' : 'respondió vacía') + '; se repite en ' + (PAUSAS_MARCANET[i] / 1000) + ' s' +
-                    (ultimo && !clienteMarcanet ? ' con una sesión nueva' : ''));
-                await esperar(PAUSAS_MARCANET[i]);
-                if (ultimo && !clienteMarcanet) sesionNuevaMarcanet();
-                data = await pedir();
-            }
-            if (data && data.error) throw new Error(data.error);
-            if (data && data.isFormPage) throw new Error('Marcanet devolvió su formulario en vez de resultados');
-            const resultados = (data && data.results) || [];
-            // Su fonética siempre encuentra algo (para «lunafardo», 197): vacía
-            // tres veces es una falla de Marcanet, y decir "no hay nada" sería
-            // peor que decir que no respondió.
-            if (!resultados.length) throw new Error('respondió vacía tres veces; repite el estudio en unos minutos');
-            crudo.marcanet.push({ clase: null, resultados });
-            fuente.total = resultados.length;
-            fuente.ok = true;
-            marcar('mcn', 'ok', resultados.length + ' resultados');
-        } catch (e) {
-            fuente.error = e.message;
-            marcar('mcn', 'error', e.message);
-        }
-    }
-
-    /** La ficha de Marcanet de cada antecedente que importa: estatus y vigencia. */
-    async function consultarDetalles(objetivos, idPaso) {
-        idPaso = idPaso || 'detalle';
-        const detalles = {};
-        let leidos = 0;
-        for (const o of objetivos) {
-            const pedir = () => global.proxyFetch('/marcanet/full-detail', {
-                method: 'POST', headers: cabecerasMarcanet(), body: JSON.stringify({ expediente: o.expediente, link: o.enlace })
-            }).catch(() => null);
-            try {
-                let data = await pedir();
-                // Igual que la búsqueda: con la sesión recién abierta puede llegar vacía.
-                if (!leerDetalleMarcanet(data && data.detail)) data = await pedir();
-                // Dos veces vacía: la sesión está atorada; otra nueva (y se queda
-                // para las fichas que siguen).
-                if (!leerDetalleMarcanet(data && data.detail) && !clienteMarcanet) {
-                    sesionNuevaMarcanet();
-                    data = await pedir();
-                }
-                if (leerDetalleMarcanet(data && data.detail)) { detalles[o.expediente] = data.detail; leidos++; }
-            } catch (e) { /* sin ficha, el antecedente se queda como estaba */ }
-            marcar(idPaso, 'espera', leidos + ' de ' + objetivos.length);
-        }
-        marcar(idPaso, leidos ? 'ok' : 'error', leidos + ' de ' + objetivos.length + (leidos ? '' : ': no respondió'));
-        return detalles;
-    }
-
-    /**
-     * La ficha de MARCia de cada antecedente que importa: su clase y lo que
-     * ampara. Cada objetivo trae los ids posibles; el primero que corresponda
-     * al expediente se queda.
-     */
-    async function consultarFichasMARCia(objetivos, idPaso) {
-        idPaso = idPaso || 'marcia-fichas';
-        const fichas = {};
-        let leidas = 0;
-        const ver = async (id) => {
-            const pedir = () => global.proxyFetch('/marcia/view/' + encodeURIComponent(id));
-            try {
-                return await pedir();
-            } catch (e) {
-                if (!esErrorSesion(e)) return null;
-                // La sesión de MARCia en el proxy se perdió: otra, y una vez más.
-                try { await global.proxyFetch('/marcia/csrf'); return await pedir(); } catch (e2) { return null; }
-            }
-        };
-        for (const o of objetivos) {
-            for (const id of o.ids) {
-                const f = leerFichaMARCia(await ver(id), o.expediente);
-                if (f) { fichas[o.expediente] = f; leidas++; break; }
-            }
-            marcar(idPaso, 'espera', leidas + ' de ' + objetivos.length);
-        }
-        marcar(idPaso, leidas ? 'ok' : 'error', leidas + ' de ' + objetivos.length + (leidas ? '' : ': no respondió'));
-        return fichas;
     }
 
     /** SIGA por el nombre de cada antecedente principal: su historial en la Gaceta. */
@@ -1985,104 +1726,18 @@
         }
     }
 
-    /** Qué se le pregunta a MARCia además de la denominación, y sus pasos. */
+    /** Qué se busca además de la denominación: cada palabra que distingue (hasta 3, si se pidió). */
     function planDeBusqueda(entrada) {
         const todas = palabrasDistintivas(entrada.denominacion, entrada.clases, entrada.productos);
         const distintivas = entrada.porPalabra && palabras(normalizarMarca(entrada.denominacion)).filter(w => !PALABRAS_VACIAS.has(w)).length > 1
             ? todas.filter((w, i, a) => a.indexOf(w) === i).sort((a, b) => b.length - a.length).slice(0, 3) : [];
-        // Variantes de una letra de las palabras que distinguen (MARCia no las ve solas).
-        const comodines = todas.filter((w, i, a) => a.indexOf(w) === i).sort((a, b) => b.length - a.length).slice(0, 2)
-            .flatMap(variantesComodin);
-        return { distintivas, comodines };
-    }
-
-    function pasosDeMARCia(plan) {
-        paso('m-similar', 'MARCia: marcas parecidas, por clase');
-        paso('m-identica', 'MARCia: idénticas en todas las clases');
-        plan.distintivas.forEach((w, i) => paso('m-palabra-' + i, 'MARCia: la palabra «' + w + '»'));
-        plan.comodines.forEach((w, i) => paso('m-comodin-' + i, 'MARCia: variantes «' + w.toLowerCase() + '»'));
+        return { distintivas };
     }
 
     /**
-     * Lo que sigue a las fuentes: el dictamen, las fichas de Marcanet y de
-     * MARCia de los antecedentes principales y su historial en la Gaceta.
-     * Sirve igual para el estudio y para reintentar lo que faltó: lo que ya
-     * se tiene no se vuelve a pedir.
-     */
-    async function completar(entrada, crudo) {
-        crudo.fuentes = { MARCia: crudo.fuentes.MARCia, Marcanet: crudo.fuentes.Marcanet, SIGA: crudo.fuentes.SIGA };
-        let rep = analizar(entrada, crudo, Date.now());
-        // Cada tanda devuelve cuántas leyó: si una fuente no dio ninguna, no se
-        // le insiste con la siguiente.
-        const fichasMarcanet = async (objetivos, idPaso, texto) => {
-            paso(idPaso, texto);
-            const leidas = await consultarDetalles(objetivos, idPaso);
-            crudo.detalles = Object.assign(crudo.detalles || {}, leidas);
-            crudo.fichasPedidas = Array.from(new Set((crudo.fichasPedidas || []).concat(objetivos.map(o => o.expediente))));
-            crudo.fichas = { pedidas: crudo.fichasPedidas.length, leidas: crudo.fichasPedidas.filter(x => crudo.detalles[x]).length };
-            rep = analizar(entrada, crudo, Date.now());
-            return Object.keys(leidas).length;
-        };
-        const fichasMARCia = async (objetivos, idPaso, texto) => {
-            paso(idPaso, texto);
-            const leidas = await consultarFichasMARCia(objetivos, idPaso);
-            objetivos.forEach(o => { pedidasAhora[o.expediente] = true; });
-            crudo.fichasMARCia = Object.assign(crudo.fichasMARCia || {}, leidas);
-            crudo.fichasMPedidas = Array.from(new Set((crudo.fichasMPedidas || []).concat(objetivos.map(o => o.expediente))));
-            crudo.fichasM = { pedidas: crudo.fichasMPedidas.length, leidas: crudo.fichasMPedidas.filter(x => crudo.fichasMARCia[x]).length };
-            rep = analizar(entrada, crudo, Date.now());
-            return Object.keys(leidas).length;
-        };
-        const pedidasAhora = {};
-        let marcanetResponde = true, marciaResponde = true;
-        // Las listas no traen estatus fiable: se confirma en la ficha de
-        // Marcanet de los antecedentes de riesgo alto y medio, y se vuelve a
-        // evaluar con lo que diga.
-        const objetivos = aConsultarDetalle(rep, 8);
-        if (objetivos.length) {
-            marcanetResponde = (await fichasMarcanet(objetivos, 'detalle', 'Marcanet: estatus y vigencia de los ' + objetivos.length + ' antecedentes principales')) > 0;
-        }
-        // La clase y lo que ampara, de la ficha de MARCia: la búsqueda de
-        // Marcanet a veces muestra las clases de toda una familia de solicitudes.
-        const principales = aConsultarMARCia(rep, 8, crudo.fichasMARCia);
-        if (principales.length) {
-            marciaResponde = (await fichasMARCia(principales, 'marcia-fichas', 'MARCia: clase y productos de los ' + principales.length + ' antecedentes principales')) > 0;
-        }
-        // Y la de todos los demás que se parecen, aunque sean de riesgo bajo:
-        // así cada uno muestra su clase real, y si resulta de una clase del
-        // estudio, su riesgo sube. A los que no traen el año de su id, su
-        // ficha de Marcanet se lo da (y su estatus).
-        const fechas = marcanetResponde ? aConsultarFechas(rep, 20, crudo.fichasPedidas) : [];
-        if (fechas.length) {
-            await fichasMarcanet(fechas, 'detalle-resto', 'Marcanet: fecha y estatus de ' + fechas.length + ' antecedente' + (fechas.length === 1 ? '' : 's') + ' más');
-        }
-        const resto = marciaResponde ? aConsultarMARCia(rep, 40, Object.assign({}, crudo.fichasMARCia, pedidasAhora), true) : [];
-        if (resto.length) {
-            await fichasMARCia(resto, 'marcia-resto', 'MARCia: clase y productos de ' + resto.length + ' antecedente' + (resto.length === 1 ? '' : 's') + ' más');
-        }
-        // Si con su ficha alguno subió a riesgo alto o medio, su estatus en Marcanet.
-        const subieron = marcanetResponde ? aConsultarDetalle(rep, 8).filter(o => !(crudo.fichasPedidas || []).includes(o.expediente)) : [];
-        if (subieron.length) {
-            await fichasMarcanet(subieron, 'detalle-nuevos', 'Marcanet: estatus de ' + subieron.length + ' que subieron de riesgo');
-        }
-        // SIGA solo encuentra palabras exactas: con los nombres de los
-        // antecedentes principales trae su historial en la Gaceta (registro,
-        // renovaciones, abandono…) y solicitudes recientes parecidas.
-        const nombres = nombresParaGaceta(rep, 3).filter(n => !(crudo.sigaNombres || []).includes(n));
-        if (nombres.length) {
-            paso('siga-historial', 'SIGA: historial en Gaceta de ' + nombres.map(n => '«' + n + '»').join(', '));
-            const h = await consultarHistorialSIGA(nombres);
-            crudo.sigaHistorial = (crudo.sigaHistorial || []).concat(h.fichas);
-            crudo.sigaNombres = (crudo.sigaNombres || []).concat(h.buscados);
-            rep = analizar(entrada, crudo, Date.now());
-        }
-        return rep;
-    }
-
-    /**
-     * Lo que no respondió: las fuentes, y las fichas de Marcanet o de MARCia
-     * si no se leyó ninguna (señal de que la sesión se atoró). Una ficha
-     * suelta que no se deja leer no se arregla reintentando.
+     * Lo que no respondió: las fuentes, las fichas y el estatus si no se leyó
+     * ninguno (señal de que Marcanet se atoró) y el logotipo. Una ficha suelta
+     * que no se deja leer no se arregla reintentando.
      */
     function faltantes(rep, conImagen) {
         if (!rep) return [];
@@ -2276,10 +1931,9 @@
     }
 
     /**
-     * Vuelve a pedir solo lo que no respondió, con una sesión nueva en
-     * Marcanet. Usa el permiso del estudio (30 minutos), así que no cuenta
-     * como otro; vencido, con Premium se pide otro y sin Premium hay que
-     * repetir el estudio.
+     * Vuelve a pedir solo lo que no respondió. Usa el permiso del estudio (30
+     * minutos), así que no cuenta como otro; vencido, con Premium se pide otro
+     * y sin Premium hay que repetir el estudio.
      */
     async function reintentar() {
         if (ui.ejecutando || !puedeReintentar()) return;
@@ -2298,33 +1952,26 @@
         ui.ejecutando = true;
         const entrada = ui.entrada, crudo = ui.crudo;
         const falta = faltantes(ui.reporte, !!ui.logoEstudio);
-        sesionNuevaMarcanet();
         pasos = [];
         const tareas = [];
-        if (falta.includes('MARCia')) {
-            const plan = planDeBusqueda(entrada);
-            pasosDeMARCia(plan);
-            crudo.marcia = [];
-            tareas.push(consultarMARCia(entrada, crudo, plan.distintivas, plan.comodines));
-        }
         if (falta.includes('Marcanet')) {
-            paso('mcn', 'Marcanet: búsqueda fonética (en todas las clases)');
-            crudo.marcanet = [];
-            tareas.push(consultarMarcanet(entrada, crudo));
+            const plan = planDeBusqueda(entrada);
+            pasosDeMarcanet2(entrada, plan);
+            tareas.push(consultarMarcanet2(entrada, crudo, plan));
         }
         if (falta.includes('SIGA')) {
             paso('siga', 'SIGA: publicaciones en Gaceta');
             tareas.push(consultarSIGA(entrada, crudo));
         }
         if (falta.includes('logotipo')) {
-            paso('m-logo', 'MARCia: logotipos parecidos (búsqueda por imagen)');
+            paso('m-logo', 'Marcanet: logotipos parecidos (búsqueda por imagen)');
             tareas.push(consultarLogotipo(entrada, crudo, ui.logoEstudio));
         }
         const boton = document.querySelector('[data-vb="reintentar"]');
         if (boton) { boton.disabled = true; boton.textContent = '⏳ Reintentando…'; }
         try {
             await Promise.all(tareas);
-            ui.reporte = await completar(entrada, crudo);
+            ui.reporte = await completarMcn2(entrada, crudo);
             guardarReciente(ui.reporte, true);
             pintarReporte();
             pintarRecientes();
@@ -2361,24 +2008,18 @@
         const plan = planDeBusqueda(entrada);
         const logo = entrada.conLogotipo ? ui.logo : null;
         pasos = [];
-        pasosDeMARCia(plan);
-        if (logo) paso('m-logo', 'MARCia: logotipos parecidos (búsqueda por imagen)');
-        paso('mcn', 'Marcanet: búsqueda fonética (en todas las clases)');
+        pasosDeMarcanet2(entrada, plan);
+        if (logo) paso('m-logo', 'Marcanet: logotipos parecidos (búsqueda por imagen)');
         paso('siga', 'SIGA: publicaciones en Gaceta');
-        // Cada estudio empieza con la sesión de siempre en Marcanet.
-        clienteMarcanet = null;
         ui.crudo = null;
         ui.sinReintento = false;
 
-        const crudo = { marcia: [], marcanet: [], siga: [], fuentes: {} };
-        // El logotipo va después de las búsquedas por palabra, en la misma sesión de MARCia.
-        const enMARCia = async () => {
-            await consultarMARCia(entrada, crudo, plan.distintivas, plan.comodines);
-            if (logo) await consultarLogotipo(entrada, crudo, logo);
-        };
+        // Las mismas búsquedas que el verificador del sitio (Marcanet 2.0 y
+        // SIGA) y, si hay, el logotipo.
+        const crudo = { marcanet2: [], siga: [], fuentes: {} };
         try {
-            await Promise.all([enMARCia(), consultarMarcanet(entrada, crudo), consultarSIGA(entrada, crudo)]);
-            ui.reporte = await completar(entrada, crudo);
+            await Promise.all([consultarMarcanet2(entrada, crudo, plan), consultarSIGA(entrada, crudo)].concat(logo ? [consultarLogotipo(entrada, crudo, logo)] : []));
+            ui.reporte = await completarMcn2(entrada, crudo);
             // Lo crudo se queda en memoria para poder reintentar lo que faltó.
             ui.crudo = crudo;
             ui.entrada = entrada;
@@ -2421,10 +2062,10 @@
         const miembros = a => a.miembros.length < 2 ? '' :
             '<details class="vb-miembros"><summary>Sus ' + a.miembros.length + ' expedientes</summary><ul>' +
             a.miembros.map(m => '<li>' + esc([ETIQUETA_RIESGO[m.riesgo], numero(m), 'clase ' + (m.clases.join(', ') || '—'), m.estado].filter(Boolean).join(' · ')) +
-                (m.id && m.id !== a.id ? ' ' + verMARCia(m.id) : '') + '</li>').join('') + '</ul></details>';
+                ((m.id || m.clave) && (m.id || m.clave) !== (a.id || a.clave) ? ' ' + verMARCia(m.id || m.clave) : '') + '</li>').join('') + '</ul></details>';
         const fila = a => {
             const num = numero(a) + (a.miembros.length > 1 ? ' y ' + (a.miembros.length - 1) + ' más' : '');
-            const acciones = a.id ? verMARCia(a.id) : '';
+            const acciones = a.id || a.clave ? verMARCia(a.id || a.clave) : '';
             return '<tr class="vb-fila-' + a.riesgo + '">' +
                 '<td><span class="vb-riesgo vb-riesgo-' + a.riesgo + '">' + ETIQUETA_RIESGO[a.riesgo] + '</span></td>' +
                 '<td><strong>' + esc(a.titulo) + '</strong>' + (num ? '<br><small>' + esc(num) + '</small>' : '') + miembros(a) + '</td>' +
@@ -2468,14 +2109,14 @@
                 (m.titulares.length ? '<small>' + esc(m.titulares[0]) + '</small>' : '') +
                 (m.id ? verMARCia(m.id) : '') + '</div></li>';
         const seccionLogotipo = !L ? '' :
-            '<section class="vb-seccion vb-logotipo"><h4>Logotipos parecidos (MARCia, búsqueda por imagen)</h4>' +
+            '<section class="vb-seccion vb-logotipo"><h4>Logotipos parecidos (búsqueda por imagen)</h4>' +
             (!L.ok
                 ? '<p class="vb-vacio">⚠️ La búsqueda por imagen no respondió' + (L.error ? ': ' + esc(L.error) : '') + '.</p>'
                 : '<div class="vb-logo-cab">' + (L.miniatura ? '<img class="vb-logo-propio" src="' + esc(L.miniatura) + '" alt="Tu logotipo">' : '') +
-                    '<p class="vb-nota">MARCia los ordena del más parecido al menos parecido en cada clase (el número es su lugar), pero no dice cuánto se parecen: el estudio no los califica ni los cuenta en el dictamen. Revísalos a ojo. ' +
+                    '<p class="vb-nota">La búsqueda por imagen los ordena del más parecido al menos parecido en cada clase (el número es su lugar), pero no dice si se confunden: el estudio no los califica ni los cuenta en el dictamen. Revísalos a ojo. ' +
                     esc(avisoIndiceLogotipo(L)) + '</p></div>' +
                   (L.marcas.length ? '<ul class="vb-logos">' + L.marcas.map(logoItem).join('') + '</ul>'
-                    : '<p class="vb-vacio">MARCia no devolvió logotipos en las clases del estudio.</p>')) +
+                    : '<p class="vb-vacio">La búsqueda por imagen no devolvió logotipos en las clases del estudio.</p>')) +
             '</section>';
 
         cont.innerHTML =
@@ -2506,7 +2147,7 @@
                         esc('sin respuesta' + (f.error ? ': ' + f.error : ''))) + '</li>').join('') +
                     (rep.fichas && rep.fichas.pedidas ? '<li class="' + (rep.fichas.leidas === rep.fichas.pedidas ? 'vb-ok' : 'vb-falla') + '">' +
                         (rep.fichas.leidas === rep.fichas.pedidas ? '✅ ' : '⚠️ ') + '<strong>Fichas de Marcanet</strong> ' +
-                        esc(rep.fichas.leidas + ' de ' + rep.fichas.pedidas + ' (estatus y vigencia)') + '</li>' : '') +
+                        esc(rep.fichas.leidas + ' de ' + rep.fichas.pedidas + (rep.fuentes.some(f => f.nombre === 'MARCia') ? ' (estatus y vigencia)' : ' (clase y productos)')) + '</li>' : '') +
                     (rep.fichasMARCia && rep.fichasMARCia.pedidas ? '<li class="' + (rep.fichasMARCia.leidas === rep.fichasMARCia.pedidas ? 'vb-ok' : 'vb-falla') + '">' +
                         (rep.fichasMARCia.leidas === rep.fichasMARCia.pedidas ? '✅ ' : '⚠️ ') + '<strong>Fichas de MARCia</strong> ' +
                         esc(rep.fichasMARCia.leidas + ' de ' + rep.fichasMARCia.pedidas + ' (clase y productos)') + '</li>' : '') + '</ul>' +
@@ -2614,20 +2255,22 @@
     }
 
     /**
-     * Las imágenes de esas marcas como data URL (JPEG), para el PDF. MARCia no
-     * deja leerlas desde otra página, así que se piden por el proxy
-     * (/marcia/miniatura/{id}). La que no llega, se queda fuera.
+     * Las imágenes de esas marcas como data URL (JPEG), para el PDF. El IMPI no
+     * deja leerlas desde otra página, así que se piden por el proxy:
+     * /marcanet2/logo/{tipo-año-expediente} (o /marcia/miniatura/{id}, las de
+     * estudios viejos). La que no llega, se queda fuera.
      */
     async function miniaturasParaPDF(marcas) {
         const proxy = typeof global.getProxyUrl === 'function' ? global.getProxyUrl() : '';
         const out = {};
         if (!proxy) return out;
-        const pendientes = marcas.filter(m => m.id && /^[A-Z]{1,4}[0-9]{4,20}$/.test(m.id));
+        const ruta = id => /^\d{1,2}-\d{4}-\d{1,8}$/.test(id) ? '/marcanet2/logo/' : /^[A-Z]{1,4}[0-9]{4,20}$/.test(id) ? '/marcia/miniatura/' : '';
+        const pendientes = marcas.filter(m => m.id && ruta(m.id));
         const una = async (m) => {
             const control = typeof AbortController === 'function' ? new AbortController() : null;
             const reloj = setTimeout(() => control && control.abort(), 10000);
             try {
-                const r = await fetch(proxy + '/marcia/miniatura/' + m.id, control ? { signal: control.signal } : {});
+                const r = await fetch(proxy + ruta(m.id) + m.id, control ? { signal: control.signal } : {});
                 if (!r.ok) return;
                 out[m.id] = await miniaturaDeBlob(await r.blob(), 200);
             } catch (e) { /* sin esa imagen */ } finally { clearTimeout(reloj); }
@@ -2679,10 +2322,10 @@
         }
         const L = rep.logotipo;
         if (L) {
-            filas.push([], ['Logotipos parecidos (MARCia, búsqueda por imagen; sin calificar)'],
+            filas.push([], ['Logotipos parecidos (búsqueda por imagen; sin calificar)'],
                 [L.ok ? avisoIndiceLogotipo(L) : 'La búsqueda por imagen no respondió' + (L.error ? ': ' + L.error : '')]);
             if (L.ok) {
-                filas.push(['Lugar en MARCia', 'Marca', 'Expediente', 'Registro', 'Clases', 'Estatus', 'Titular', 'Imagen']);
+                filas.push(['Lugar', 'Marca', 'Expediente', 'Registro', 'Clases', 'Estatus', 'Titular', 'Imagen']);
                 for (const m of L.marcas) filas.push([m.lugar, m.titulo, m.expediente, m.registro, m.clases.join(' '), m.estado, m.titulares.join('; '), m.imagen]);
             }
         }
@@ -2711,10 +2354,12 @@
             });
             nuevas++;
         }
-        for (const a of rep.antecedentes.filter(x => x.riesgo === 'alto' && x.id).slice(0, 10)) {
-            if (typeof global.marcaYaVigilada === 'function' && global.marcaYaVigilada(a.id)) continue;
+        // La marca se vigila por su clave de Marcanet 2.0 (en estudios viejos, por su id de MARCia).
+        for (const a of rep.antecedentes.filter(x => x.riesgo === 'alto' && (x.id || x.clave)).slice(0, 10)) {
+            const id = a.id || a.clave;
+            if (typeof global.marcaYaVigilada === 'function' && global.marcaYaVigilada(id)) continue;
             global.guardarBusqueda('marcia', {
-                query: a.expediente || a.registro || a.id, subtype: 'marca', markId: a.id, label: a.titulo,
+                query: a.expediente || a.registro || id, subtype: 'marca', markId: id, label: a.titulo,
                 lastStatus: a.estado || '', expiryDate: a.vencimiento || '', lastResultCount: 1
             });
             nuevas++;

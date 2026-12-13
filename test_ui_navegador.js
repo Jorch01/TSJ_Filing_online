@@ -2255,7 +2255,7 @@ async function probarSeguimientoSemanal(navegador) {
 /**
  * Cartera de marcas (cartera-marcas.js): alta por el formulario, el mismo
  * expediente no se duplica, los plazos pasan a Pendientes, el reporte sale en
- * PDF con el formato de Empírica y desde MARCia se agrega con «➕ Cartera».
+ * PDF con el formato de Empírica y desde la búsqueda de marcas se agrega con «➕ Cartera».
  */
 async function probarCarteraDeMarcas(navegador) {
     console.log('\nCartera de marcas');
@@ -2309,8 +2309,8 @@ async function probarCarteraDeMarcas(navegador) {
             document.getElementById('cm-guardar').click(); await pausa(700);
             out.sinDuplicar = (await obtenerPendientes()).filter(x => /«LUNAFARDO»/.test(x.titulo)).length;
             cerrarModal();
-            // Desde MARCia: el botón del resultado abre el alta prellenada, sin abrir la ficha.
-            marciaState.results = [{ id: 'RM1', applicationNumber: '999', registrationNumber: '', title: 'SOLAR', status: 'EN TRÁMITE', owners: ['X'], dates: { application: '01/01/2026' }, classes: [9] }];
+            // Desde la búsqueda de marcas: el botón del resultado abre el alta prellenada, sin abrir la ficha.
+            marciaState.results = [aResultadoMcn2({ t: 1, a: 2026, e: 999, denominacion: 'SOLAR', estatus: 'En trámite', presentacion: '2026-01-01', clases: '9', titulares: ['X'] })];
             marciaState.totalResults = 1;
             cambiarTabIMPI('marcia'); renderizarResultadosMARCia(); await pausa(200);
             document.querySelector('#marcia-results-list [data-cartera]').click(); await pausa(600);
@@ -2330,7 +2330,7 @@ async function probarCarteraDeMarcas(navegador) {
         igual('cartera: al guardar dice cuántos pendientes creó', r.avisoAlta, true);
         igual('cartera: y el plazo ya ofrece ver su pendiente', r.verPendiente, true);
         igual('cartera: editar la marca no los duplica', r.sinDuplicar, 2);
-        igual('cartera: desde MARCia se agrega con sus datos', r.desdeMARCia, ['SOLAR', '999', '9']);
+        igual('cartera: desde la búsqueda de marcas se agrega con sus datos', r.desdeMARCia, ['SOLAR', '999', '9']);
         igual('cartera: sin abrir la ficha', r.fichaCerrada, true);
 
         // El reporte en PDF.
@@ -2354,20 +2354,20 @@ async function probarCarteraDeMarcas(navegador) {
 }
 
 /**
- * Búsqueda por logotipo en MARCia. El IMPI no se consulta: proxyFetch se
- * sustituye por un simulador con la forma que tiene MARCia (revisada en su
- * sitio): la subida devuelve { imagenes: [{ id, width, height, autoSegmentCrop }] }
- * y los resultados traen la imagen como ruta («/marcas/image/RM…»).
+ * Búsqueda por logotipo en Marcanet 2.0. El IMPI no se consulta: proxyFetch se
+ * sustituye por un simulador con la forma que da el proxy (/marcanet2/figurativa
+ * recibe la imagen en base64 y devuelve los resultados compactos, del más al
+ * menos parecido, con la miniatura del CDN del IMPI).
  */
 async function probarBusquedaPorLogotipo(navegador) {
-    console.log('\nBúsqueda por logotipo (MARCia)');
+    console.log('\nBúsqueda por logotipo (Marcanet 2.0)');
     const contexto = await navegador.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 }, locale: 'es-MX' });
     await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); } catch (e) {} });
     await contexto.route('**/cuota', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ servidor: false, permitido: true }) }));
-    // Las imágenes de los resultados se piden directo a MARCia: aquí, un PNG local.
+    // Las miniaturas de la búsqueda por imagen vienen del CDN del IMPI: aquí, un PNG local.
     const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
     let imagenesPedidas = 0;
-    await contexto.route('https://marcia.impi.gob.mx/marcas/image/**', r => { imagenesPedidas++; return r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX }); });
+    await contexto.route('https://d2x7leg1if9j7v.cloudfront.net/**', r => { imagenesPedidas++; return r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX }); });
     const page = await contexto.newPage();
     const errores = [];
     page.on('pageerror', e => errores.push(e.message));
@@ -2388,34 +2388,29 @@ async function probarBusquedaPorLogotipo(navegador) {
             window.mostrarToast = (m, t) => { window.__avisos.push(m); return original(m, t); };
             window.__llamadas = [];
             window.__subidas = [];
-            window.__fallaSubida = 0;
-            const marca = (id, title, fecha) => ({ id, applicationNumber: id.slice(-7), title, status: 'REGISTRADO', appType: 'REGISTRO DE MARCA',
-                owners: ['TITULAR DE ' + title], dates: { application: fecha }, goodsAndServices: '', classes: [], images: '/marcas/image/' + id });
+            const CDN = 'https://d2x7leg1if9j7v.cloudfront.net/MXS/';
+            const marca = (e, denominacion, presentacion, puntaje) => ({ t: 1, a: 2020, e, registro: e + 100000, denominacion, estatus: 'En trámite',
+                presentacion, vigencia: '2030-08-13', tipoSolicitud: 'MARCA', tipoMarca: 'MIXTA', clases: '43', titulares: ['TITULAR DE ' + denominacion],
+                puntaje, imagen: CDN + '2020/' + e + '/thumb.png' });
+            window.__marcas = [marca(2404330, 'THE GLAMPING COMPANY', '2020-08-13', 0.21), marca(2377940, 'INEDIA', '2020-07-13', 0.12)];
             window.proxyFetch = async (ruta, opciones) => {
-                const cuerpo = opciones && opciones.body;
-                const esForm = cuerpo instanceof FormData;
-                window.__llamadas.push({ ruta, body: esForm ? 'FORM' : (cuerpo ? JSON.parse(cuerpo) : null), contentType: ((opciones && opciones.headers) || {})['Content-Type'] || null });
-                if (ruta === '/marcia/csrf') return { csrf: 'x', sessionActive: true, indexacion: '02 Feb 2020' };
-                if (ruta === '/marcia/imagen') {
-                    if (window.__fallaSubida > 0) { window.__fallaSubida--; throw new Error('No active session. Call /marcia/csrf first.'); }
-                    const f = cuerpo.get('files');
-                    const bmp = await createImageBitmap(f);
+                const cuerpo = opciones && opciones.body ? JSON.parse(opciones.body) : null;
+                window.__llamadas.push({ ruta, body: cuerpo });
+                if (ruta === '/marcanet2/figurativa') {
+                    const bin = atob(cuerpo.imagen);
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    const bmp = await createImageBitmap(new Blob([bytes]));
                     const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
                     const x = c.getContext('2d'); x.drawImage(bmp, 0, 0);
-                    window.__subidas.push({ campos: Array.from(cuerpo.keys()), nombre: f.name, tipo: f.type, ancho: bmp.width, alto: bmp.height,
+                    window.__subidas.push({ png: bin.slice(1, 4), ancho: bmp.width, alto: bmp.height,
                         esquina: Array.from(x.getImageData(2, 2, 1, 1).data), centro: Array.from(x.getImageData(Math.floor(bmp.width / 2), Math.floor(bmp.height / 2), 1, 1).data) });
-                    return { imagenes: [{ id: 'img-' + window.__subidas.length, width: 400, height: 300,
-                        autoSegmentCrop: { mode: 1, polygon: [[100, 75], [300, 75], [300, 225], [100, 225], [100, 75]] } }] };
+                    return { total: 2, continuar: 'sig-logo', results: window.__marcas };
                 }
-                if (ruta === '/marcia/search') return { id: 'busq-' + window.__llamadas.length, count: 2 };
-                if (ruta === '/marcia/results') {
-                    const r = [marca('RM202002404330', 'THE GLAMPING COMPANY', '13/8/2020'), marca('RM202002377940', 'INEDIA', '13/7/2020')];
-                    return { resultPage: r, totalResults: r.length, aggregates: { STATUS: [{ key: 'REGISTRADO', docCount: 2 }], NICE_CLASSES: [], VIENNA_CODES: [{ key: '26.01.01', docCount: 2 }] } };
-                }
-                if (ruta.indexOf('/marcia/view/') === 0) {
-                    return { result: marca('RM202002404330', 'THE GLAMPING COMPANY', '13/8/2020'), details: { generalInformation: { title: 'THE GLAMPING COMPANY' } } };
-                }
-                if (ruta === '/marcanet/fonetica') return { results: [] };
+                if (ruta === '/marcanet2/simple') return { total: 2, continuar: 'sig-nombre', results: window.__marcas.map(m => Object.assign({}, m, { puntaje: null, imagen: null })) };
+                if (ruta === '/marcanet2/detalles') return { results: [Object.assign({}, window.__marcas[0], { imagen: null, puntaje: null })] };
+                if (ruta === '/marcanet2/expediente') return { expediente: { productos: [{ clase: 43, texto: 'Servicios de hospedaje' }], titulares: ['TITULAR DE THE GLAMPING COMPANY'] } };
+                if (ruta === '/marcanet2/fonetica') return { total: 0, results: [] };
                 if (ruta === '/siga/search') return { successed: true, data: [] };
                 throw new Error('ruta inesperada ' + ruta);
             };
@@ -2427,9 +2422,10 @@ async function probarBusquedaPorLogotipo(navegador) {
         const antes = await page.evaluate(() => ({
             boton: document.getElementById('marcia-logo-elegir').textContent.trim(),
             vista: document.getElementById('marcia-logo-vista').hidden,
-            visible: !!document.getElementById('marcia-logo-elegir').offsetParent
+            visible: !!document.getElementById('marcia-logo-elegir').offsetParent,
+            clases: document.getElementById('marcia-logo-clases-grupo').hidden
         }));
-        igual('logotipo: el botón está a la vista y sin imagen elegida', [antes.visible, antes.vista, /Buscar por logotipo/.test(antes.boton)], [true, true, true]);
+        igual('logotipo: el botón está a la vista, sin imagen elegida ni clases', [antes.visible, antes.vista, /Buscar por logotipo/.test(antes.boton), antes.clases], [true, true, true, true]);
 
         await page.setInputFiles('#marcia-logo-input', { name: 'logo cliente.png', mimeType: 'image/png', buffer: Buffer.from(pngBase64, 'base64') });
         await page.waitForFunction(() => !!marciaState.logo, { timeout: 5000 }).catch(() => {});
@@ -2438,47 +2434,44 @@ async function probarBusquedaPorLogotipo(navegador) {
             nombre: document.getElementById('marcia-logo-nombre').textContent,
             etiqueta: document.getElementById('marcia-query-label').textContent,
             boton: document.getElementById('marcia-logo-elegir').textContent.trim(),
-            src: document.getElementById('marcia-logo-img').getAttribute('src') || ''
+            src: document.getElementById('marcia-logo-img').getAttribute('src') || '',
+            clases: document.getElementById('marcia-logo-clases-grupo').hidden
         }));
         igual('logotipo: se ve la imagen elegida, ya reducida a 800 px', [elegido.vista, elegido.nombre], [false, 'logo cliente.png · 800 × 600 px']);
         verificar('logotipo: la vista previa es la imagen preparada', /^blob:/.test(elegido.src), elegido.src);
-        igual('logotipo: el nombre pasa a ser opcional y el botón dice «Cambiar»', [elegido.etiqueta, /Cambiar logotipo/.test(elegido.boton)], ['Nombre de la marca (opcional)', true]);
+        igual('logotipo: el nombre no se usa, el botón dice «Cambiar» y aparecen las clases',
+            [elegido.etiqueta, /Cambiar logotipo/.test(elegido.boton), elegido.clases], ['Nombre de la marca (no se usa con logotipo)', true, false]);
 
-        // Solo con la imagen.
+        // Solo con la imagen, en todas las clases.
         await page.evaluate(() => { document.getElementById('marcia-query').value = ''; });
         await page.click('button.btn-primary[onclick="buscarMARCia()"]');
         await page.waitForFunction(() => document.querySelectorAll('#marcia-results-list .impi-result-card').length === 2, { timeout: 8000 }).catch(() => {});
         const r1 = await page.evaluate(() => {
             const aviso = document.getElementById('marcia-logo-aviso');
-            const poly = aviso.querySelector('polygon');
-            const svg = aviso.querySelector('svg');
+            const busqueda = (window.__llamadas.find(l => l.ruta === '/marcanet2/figurativa') || {}).body;
             return {
                 rutas: window.__llamadas.map(l => l.ruta),
-                subidaSinJson: (window.__llamadas.find(l => l.ruta === '/marcia/imagen') || {}).contentType,
-                busqueda: (window.__llamadas.find(l => l.ruta === '/marcia/search') || {}).body,
+                campos: busqueda ? [Object.keys(busqueda).sort(), typeof busqueda.imagen, busqueda.clases, busqueda.porPagina] : null,
                 subida: window.__subidas[0],
                 imagenes: Array.from(document.querySelectorAll('#marcia-results-list .impi-mark-image')).map(i => i.getAttribute('src')),
+                tarjetas: document.getElementById('marcia-results-list').textContent,
                 aviso: aviso.hidden ? '' : aviso.textContent.replace(/\s+/g, ' '),
-                puntos: poly ? poly.getAttribute('points') : '',
-                viewBox: svg ? svg.getAttribute('viewBox') : '',
                 guardar: document.getElementById('marcia-save-search-btn').style.display,
-                cartera: CARTERA_MARCAS.desdeResultadoMARCia(marciaState.results[0]).imagen
+                cartera: CARTERA_MARCAS.desdeMcn2(marciaState.results[0].mcn2, null, Date.now()).imagen
             };
         });
-        igual('logotipo: sesión, subida, búsqueda y resultados, en ese orden', r1.rutas, ['/marcia/csrf', '/marcia/imagen', '/marcia/search', '/marcia/results']);
-        igual('logotipo: la subida va como formulario (sin Content-Type JSON)', r1.subidaSinJson, null);
-        igual('logotipo: un solo campo «files», en PNG de 800 × 600', r1.subida && [r1.subida.campos, r1.subida.nombre, r1.subida.tipo, r1.subida.ancho, r1.subida.alto],
-            [['files'], 'logotipo.png', 'image/png', 800, 600]);
+        igual('logotipo: una sola llamada, a la búsqueda figurativa de Marcanet 2.0', r1.rutas, ['/marcanet2/figurativa']);
+        igual('logotipo: va la imagen en base64, sin nombre, en todas las clases', r1.campos, [['clases', 'imagen', 'porPagina'], 'string', [], 50]);
+        igual('logotipo: en PNG de 800 × 600', r1.subida && [r1.subida.png, r1.subida.ancho, r1.subida.alto], ['PNG', 800, 600]);
         igual('logotipo: lo transparente se vuelve blanco y el dibujo se conserva', r1.subida && [r1.subida.esquina, r1.subida.centro], [[255, 255, 255, 255], [0, 0, 0, 255]]);
-        igual('logotipo: la búsqueda lleva el id y el recorte de MARCia', r1.busqueda,
-            { _type: 'Search$Quick', query: '', images: [{ id: 'img-1', segment: { mode: 1, polygon: [[100, 75], [300, 75], [300, 225], [100, 225], [100, 75]] } }] });
-        igual('logotipo: las imágenes de los resultados se piden a MARCia', r1.imagenes,
-            ['https://marcia.impi.gob.mx/marcas/image/RM202002404330', 'https://marcia.impi.gob.mx/marcas/image/RM202002377940']);
-        verificar('logotipo: el aviso dice cómo ordena MARCia y que no da porcentaje', /Búsqueda por logotipo/.test(r1.aviso) && /del más parecido al menos parecido/.test(r1.aviso) && /no da un porcentaje/.test(r1.aviso), r1.aviso);
-        verificar('logotipo: y la fecha de indexación que declara, con la solicitud más reciente', /«02 Feb 2020»/.test(r1.aviso) && /más reciente es del 13\/08\/2020/.test(r1.aviso), r1.aviso);
-        igual('logotipo: el recuadro marca la parte que comparó', [r1.viewBox, r1.puntos], ['0 0 400 300', '100,75 300,75 300,225 100,225 100,75']);
+        igual('logotipo: las miniaturas de los resultados vienen del IMPI', r1.imagenes,
+            ['https://d2x7leg1if9j7v.cloudfront.net/MXS/2020/2404330/thumb.png', 'https://d2x7leg1if9j7v.cloudfront.net/MXS/2020/2377940/thumb.png']);
+        verificar('logotipo: no se muestra ningún porcentaje de parecido', !/%/.test(r1.tarjetas) && !/0[.,]21/.test(r1.tarjetas), r1.tarjetas.slice(0, 300));
+        verificar('logotipo: el aviso dice cómo ordena Marcanet 2.0 y que no dice cuánto se parecen',
+            /Búsqueda por logotipo en todas las clases/.test(r1.aviso) && /del más parecido al menos parecido/.test(r1.aviso) && /no dice cuánto se parecen/.test(r1.aviso), r1.aviso);
+        verificar('logotipo: y que lo más reciente puede faltar, con la solicitud más reciente', /más reciente es del 13\/08\/2020/.test(r1.aviso) && /podrían no estar todavía/.test(r1.aviso), r1.aviso);
         igual('logotipo: la búsqueda por logotipo no se ofrece para guardar', r1.guardar, 'none');
-        igual('logotipo: a la cartera llega la imagen completa', r1.cartera, 'https://marcia.impi.gob.mx/marcas/image/RM202002404330');
+        igual('logotipo: a la cartera llega la imagen', r1.cartera, 'https://d2x7leg1if9j7v.cloudfront.net/MXS/2020/2404330/thumb.png');
 
         // El CSV numera el orden de parecido y lleva la imagen.
         const esperaCsv = page.waitForEvent('download', { timeout: 8000 });
@@ -2486,35 +2479,36 @@ async function probarBusquedaPorLogotipo(navegador) {
         const csv = await esperaCsv.catch(() => null);
         const textoCsv = csv ? fs.readFileSync(await csv.path(), 'utf8') : '';
         verificar('logotipo: el CSV numera el parecido', /^﻿?Parecido \(1 = el más parecido\),Denominación/.test(textoCsv) && /\n"1","THE GLAMPING COMPANY"/.test(textoCsv), textoCsv.slice(0, 200));
-        verificar('logotipo: y trae la imagen de cada marca', textoCsv.includes('"https://marcia.impi.gob.mx/marcas/image/RM202002377940"'), textoCsv.slice(0, 400));
+        verificar('logotipo: y trae la imagen de cada marca', textoCsv.includes('"https://d2x7leg1if9j7v.cloudfront.net/MXS/2020/2377940/thumb.png"'), textoCsv.slice(0, 400));
         verificar('logotipo: con su propio nombre de archivo', !!csv && /^marcas_impi_logotipo_\d{4}-\d{2}-\d{2}\.csv$/.test(csv.suggestedFilename()), csv && csv.suggestedFilename());
 
-        // La ficha también muestra su imagen.
+        // La ficha también muestra su imagen y lo que ampara.
         const ficha = await page.evaluate(async () => {
-            await verDetalleMARCia('RM202002404330');
+            window.__llamadas = [];
+            await verDetalleMARCia('1-2020-2404330');
             const img = document.querySelector('#marcia-detail-content .impi-detail-image');
-            const src = img ? img.getAttribute('src') : '';
+            const out = { src: img ? img.getAttribute('src') : '', rutas: window.__llamadas.map(l => l.ruta).sort(),
+                texto: document.getElementById('marcia-detail-content').textContent };
             cerrarDetalleMARCia();
-            return src;
+            return out;
         });
-        igual('logotipo: la ficha muestra la imagen de MARCia', ficha, 'https://marcia.impi.gob.mx/marcas/image/RM202002404330');
+        igual('logotipo: la ficha pide el estatus y el expediente', ficha.rutas, ['/marcanet2/detalles', '/marcanet2/expediente']);
+        igual('logotipo: la ficha muestra la imagen del resultado', ficha.src, 'https://d2x7leg1if9j7v.cloudfront.net/MXS/2020/2404330/thumb.png');
+        verificar('logotipo: y los productos que ampara', /Servicios de hospedaje/.test(ficha.texto), ficha.texto.slice(0, 300));
 
-        // Imagen y nombre; y si la sesión se perdió al subir, se rehace una vez.
+        // Con clases: se limitan, y el aviso las dice.
         const r2 = await page.evaluate(async () => {
             window.__llamadas = [];
-            window.__fallaSubida = 1;
+            document.getElementById('marcia-logo-clases').value = '43, 35';
             document.getElementById('marcia-query').value = 'SOLAR';
             await buscarMARCia();
             return {
-                rutas: window.__llamadas.map(l => l.ruta),
-                busqueda: (window.__llamadas.find(l => l.ruta === '/marcia/search') || {}).body,
+                busqueda: (window.__llamadas.find(l => l.ruta === '/marcanet2/figurativa') || {}).body,
                 aviso: document.getElementById('marcia-logo-aviso').textContent.replace(/\s+/g, ' ')
             };
         });
-        igual('logotipo: sesión perdida al subir: se rehace y se sube otra vez', r2.rutas, ['/marcia/csrf', '/marcia/imagen', '/marcia/csrf', '/marcia/imagen', '/marcia/search', '/marcia/results']);
-        // La subida que falló no cuenta: la buena es la segunda.
-        igual('logotipo: con nombre, la búsqueda lleva los dos', r2.busqueda && [r2.busqueda.query, r2.busqueda.images.length, r2.busqueda.images[0].id], ['SOLAR', 1, 'img-2']);
-        verificar('logotipo: el aviso dice el nombre y que acota de forma aproximada', /y el nombre «SOLAR»/.test(r2.aviso) && /de forma aproximada/.test(r2.aviso), r2.aviso);
+        igual('logotipo: con clases, la búsqueda solo lleva esas (y nunca el nombre)', r2.busqueda && [r2.busqueda.clases, 'texto' in r2.busqueda], [['43', '35'], false]);
+        verificar('logotipo: el aviso dice las clases', /en las clases 43, 35/.test(r2.aviso), r2.aviso);
 
         // Buscar en las 3 es por nombre, aunque haya un logotipo elegido.
         const r3 = await page.evaluate(async () => {
@@ -2522,13 +2516,13 @@ async function probarBusquedaPorLogotipo(navegador) {
             document.getElementById('impi-unified-query').value = 'LUNA';
             await buscarEnLas3();
             return {
-                imagen: window.__llamadas.some(l => l.ruta === '/marcia/imagen'),
-                busqueda: (window.__llamadas.find(l => l.ruta === '/marcia/search') || {}).body,
+                imagen: window.__llamadas.some(l => l.ruta === '/marcanet2/figurativa'),
+                busqueda: (window.__llamadas.find(l => l.ruta === '/marcanet2/simple') || {}).body,
                 aviso: document.getElementById('marcia-logo-aviso').hidden,
                 logo: !!marciaState.logo
             };
         });
-        igual('logotipo: «buscar en las 3» no sube el logotipo', [r3.imagen, r3.busqueda && r3.busqueda.query, r3.busqueda && r3.busqueda.images], [false, 'LUNA', []]);
+        igual('logotipo: «buscar en las 3» no busca por imagen', [r3.imagen, r3.busqueda && r3.busqueda.texto], [false, 'LUNA']);
         igual('logotipo: sus resultados no llevan el aviso, y el logotipo sigue elegido', [r3.aviso, r3.logo], [true, true]);
 
         // Quitar el logotipo: vuelve a ser una búsqueda por nombre, que sí se guarda.
@@ -2539,14 +2533,15 @@ async function probarBusquedaPorLogotipo(navegador) {
             await buscarMARCia();
             return {
                 vista: document.getElementById('marcia-logo-vista').hidden,
-                imagen: window.__llamadas.some(l => l.ruta === '/marcia/imagen'),
-                busqueda: (window.__llamadas.find(l => l.ruta === '/marcia/search') || {}).body,
+                clases: document.getElementById('marcia-logo-clases-grupo').hidden,
+                rutas: window.__llamadas.map(l => l.ruta),
+                busqueda: (window.__llamadas.find(l => l.ruta === '/marcanet2/simple') || {}).body,
                 aviso: document.getElementById('marcia-logo-aviso').hidden,
                 guardar: document.getElementById('marcia-save-search-btn').style.display,
                 etiqueta: document.getElementById('marcia-query-label').textContent
             };
         });
-        igual('logotipo: al quitarlo, la búsqueda es por nombre', [r4.vista, r4.imagen, r4.busqueda && r4.busqueda.images, r4.aviso], [true, false, [], true]);
+        igual('logotipo: al quitarlo, la búsqueda es por nombre', [r4.vista, r4.clases, r4.rutas, r4.busqueda && r4.busqueda.texto, r4.aviso], [true, true, ['/marcanet2/simple'], 'LUNA', true]);
         igual('logotipo: y esa sí se puede guardar', [r4.guardar, r4.etiqueta], ['', 'Nombre de la marca']);
 
         // Sin nombre ni logotipo, no se busca.
@@ -2574,7 +2569,7 @@ async function probarBusquedaPorLogotipo(navegador) {
             out.textoAviso = window.__avisos.join(' | ');
             out.sigueSvg = marciaState.logo && marciaState.logo.nombre;
             out.pdf = await elegirLogotipoMARCia(new File(['%PDF-1.4'], 'logo.pdf', { type: 'application/pdf' }));
-            // Pegar (Ctrl+V) una imagen en la búsqueda de MARCia.
+            // Pegar (Ctrl+V) una imagen en la búsqueda de marcas.
             const dt = new DataTransfer();
             dt.items.add(new File([webp], 'pegada.webp', { type: 'image/webp' }));
             document.getElementById('marcia-query').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
@@ -2606,8 +2601,9 @@ async function probarBusquedaPorLogotipo(navegador) {
 
 /**
  * El estudio de viabilidad con logotipo: además de las búsquedas por palabra,
- * busca el logotipo por imagen en MARCia, en cada clase del estudio, y lista
- * los más parecidos sin calificarlos (MARCia no dice cuánto se parecen).
+ * busca el logotipo por imagen en Marcanet 2.0, en las clases del estudio, y
+ * lista los más parecidos de cada clase sin calificarlos (no dice cuánto se
+ * parecen).
  */
 async function probarViabilidadConLogotipo(navegador) {
     console.log('\nEstudio de viabilidad con logotipo');
@@ -2615,10 +2611,10 @@ async function probarViabilidadConLogotipo(navegador) {
     await contexto.addInitScript(() => { try { localStorage.setItem('tour_bienvenida_visto', '1'); } catch (e) {} });
     await contexto.route('**/cuota', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ servidor: false, permitido: true }) }));
     const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-    // En pantalla, las imágenes se piden a MARCia; para el PDF, al proxy.
-    await contexto.route('https://marcia.impi.gob.mx/marcas/image/**', r => r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX }));
+    // En pantalla, las miniaturas vienen del CDN del IMPI; para el PDF, del proxy.
+    await contexto.route('https://d2x7leg1if9j7v.cloudfront.net/**', r => r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX }));
     const miniaturas = [];
-    await contexto.route('**/marcia/miniatura/**', r => {
+    await contexto.route('**/marcanet2/logo/**', r => {
         miniaturas.push(r.request().url().split('/').pop());
         return r.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: PNG_1PX });
     });
@@ -2637,30 +2633,24 @@ async function probarViabilidadConLogotipo(navegador) {
         await page.evaluate(() => {
             window.__llamadas = [];
             window.__logoFalla = false;
-            const marca = (id, title, status, fecha) => ({ id, applicationNumber: id.slice(-7), registrationNumber: status === 'REGISTRADO' ? '2' + id.slice(-6) : '', title, status,
-                appType: 'REGISTRO DE MARCA', owners: ['TITULAR DE ' + title], dates: { application: fecha }, goodsAndServices: '', classes: [], images: '/marcas/image/' + id });
+            const CDN = 'https://d2x7leg1if9j7v.cloudfront.net/MXS/';
+            const marca = (a, e, denominacion, clases, registrada, presentacion, puntaje) => ({ t: 1, a, e, registro: registrada ? e + 1000000 : null, denominacion,
+                estatus: registrada ? 'Concedido' : 'En trámite', presentacion, vigencia: registrada ? '2031-01-01' : null, tipoSolicitud: 'MARCA', tipoMarca: 'MIXTA',
+                clases, titulares: ['TITULAR DE ' + denominacion], puntaje, imagen: CDN + a + '/' + e + '/thumb.png' });
+            // Del más al menos parecido, como los da Marcanet 2.0.
+            window.__logos = [marca(2019, 111111, 'CIRCULO VERDE', '30 43', true, '2019-02-10', 0.22), marca(2020, 2404330, 'THE GLAMPING COMPANY', '30', false, '2020-08-13', 0.18),
+                marca(2020, 2377940, 'INEDIA', '43', true, '2020-07-13', 0.15)];
             window.proxyFetch = async (ruta, opciones) => {
-                const cuerpo = opciones && opciones.body;
-                const body = cuerpo instanceof FormData ? 'FORM' : (cuerpo ? JSON.parse(cuerpo) : null);
+                const body = opciones && opciones.body ? JSON.parse(opciones.body) : null;
                 window.__llamadas.push({ ruta, body });
-                if (ruta === '/marcia/csrf') return { indexacion: '02 Feb 2020' };
-                if (ruta === '/marcia/imagen') {
-                    if (window.__logoFalla) throw new Error('MARCia no pudo procesar la imagen (error 500 de su servidor).');
-                    return { imagenes: [{ id: 'img-logo', width: 500, height: 500, autoSegmentCrop: { mode: 1, polygon: [[70, 70], [430, 70], [430, 430], [70, 430], [70, 70]] } }] };
+                if (ruta === '/marcanet2/figurativa') {
+                    if (window.__logoFalla) throw new Error('Marcanet (IMPI) no está respondiendo');
+                    return { total: 3, continuar: 'x', results: window.__logos };
                 }
-                if (ruta === '/marcia/search') return { id: body.images && body.images.length ? 'logo' : 'texto', count: body.images && body.images.length ? 1000 : 0 };
-                if (ruta === '/marcia/results') {
-                    if (body.searchId !== 'logo') return { resultPage: [], totalResults: 0, aggregates: { NICE_CLASSES: [] } };
-                    const clase = body.niceClassFilter[0];
-                    const r = clase === '30'
-                        ? [marca('RM202002404330', 'THE GLAMPING COMPANY', 'EN TRÁMITE', '13/8/2020'), marca('RM201900111111', 'CIRCULO VERDE', 'REGISTRADO', '10/2/2019')]
-                        : [marca('RM201900111111', 'CIRCULO VERDE', 'REGISTRADO', '10/2/2019'), marca('RM202002377940', 'INEDIA', 'REGISTRADO', '13/7/2020')];
-                    return { resultPage: r.slice(0, body.pageSize), totalResults: 1000, aggregates: {} };
-                }
-                if (ruta.indexOf('/marcia/view/') === 0) throw new Error('HTTP 404');
-                // La fonética de Marcanet siempre encuentra algo (vacía cuenta como falla).
-                if (ruta === '/marcanet/fonetica') return { results: [{ 'Denominación': 'ZAPATERIA EL SOL', 'Expediente': '999999', 'Clase': '25', 'Titular': 'OTRO' }] };
-                if (ruta === '/marcanet/full-detail') return { detail: {} };
+                if (ruta === '/marcanet2/fonetica') return { total: 1, results: [{ t: 1, a: 2010, e: 999999, denominacion: 'ZAPATERIA EL SOL', clases: '25', estatus: 'En trámite', presentacion: '2010-01-01', puntaje: 76 }] };
+                if (ruta === '/marcanet2/simple') return { total: 0, results: [] };
+                if (ruta === '/marcanet2/detalles') return { results: [] };
+                if (ruta === '/marcanet2/expediente') return { expediente: null };
                 if (ruta === '/siga/search') return { successed: true, data: [] };
                 throw new Error('Ruta no simulada: ' + ruta);
             };
@@ -2685,34 +2675,34 @@ async function probarViabilidadConLogotipo(navegador) {
         const r = await page.evaluate(() => {
             const sec = document.querySelector('.vb-logotipo');
             const ll = window.__llamadas;
-            const iLogo = ll.findIndex(l => l.ruta === '/marcia/imagen');
-            const ultimaTexto = ll.map((l, i) => (l.ruta === '/marcia/search' && l.body.images.length === 0 ? i : -1)).filter(i => i >= 0).pop();
+            const busqueda = (ll.find(l => l.ruta === '/marcanet2/figurativa') || {}).body;
             return {
-                subidas: ll.filter(l => l.ruta === '/marcia/imagen').length,
-                despuesDeLasDePalabra: iLogo > ultimaTexto,
-                busqueda: (ll.find(l => l.ruta === '/marcia/search' && l.body.images.length) || {}).body,
-                porClase: ll.filter(l => l.ruta === '/marcia/results' && l.body.searchId === 'logo').map(l => [l.body.niceClassFilter, l.body.pageSize]),
+                busquedas: ll.filter(l => l.ruta === '/marcanet2/figurativa').length,
+                busqueda: busqueda ? [Object.keys(busqueda).sort(), typeof busqueda.imagen === 'string' && busqueda.imagen.length > 100, busqueda.clases, busqueda.porPagina] : null,
+                viejas: ll.filter(l => /^\/(marcia|marcanet)\//.test(l.ruta)).map(l => l.ruta),
                 paso: ((Array.from(document.querySelectorAll('#vb-progreso li')).find(li => /logotipos parecidos/.test(li.textContent)) || {}).className || ''),
                 titulos: sec ? Array.from(sec.querySelectorAll('.vb-logo-item strong')).map(x => x.textContent) : [],
                 lugares: sec ? Array.from(sec.querySelectorAll('.vb-logo-lugar')).map(x => x.textContent) : [],
                 imagenes: sec ? Array.from(sec.querySelectorAll('.vb-logo-marco img')).map(x => x.getAttribute('src')) : [],
                 propio: sec && sec.querySelector('.vb-logo-propio') ? sec.querySelector('.vb-logo-propio').getAttribute('src').slice(0, 23) : '',
                 nota: sec ? sec.querySelector('.vb-nota').textContent : '',
-                ver: sec ? sec.querySelectorAll('[data-vb="detalle"]').length : 0,
+                texto: sec ? sec.textContent : '',
+                ver: sec ? Array.from(sec.querySelectorAll('[data-vb="detalle"]')).map(b => b.getAttribute('data-id')) : [],
                 recomendaciones: Array.from(document.querySelectorAll('.vb-recomendaciones li')).map(li => li.textContent),
                 guardado: (() => { try { const x = JSON.parse(localStorage.getItem('impi_estudios_viabilidad'))[0].reporte.logotipo; return [x.marcas.length, /^data:image\/jpeg;base64,/.test(x.miniatura)]; } catch (e) { return null; } })()
             };
         });
-        igual('viabilidad+logo: sube el logotipo una vez, después de las búsquedas por palabra', [r.subidas, r.despuesDeLasDePalabra], [1, true]);
-        igual('viabilidad+logo: busca por imagen con el recorte de MARCia, sin nombre', r.busqueda && [r.busqueda._type, r.busqueda.query, r.busqueda.images[0].id, r.busqueda.images[0].segment.mode], ['Search$Quick', '', 'img-logo', 1]);
-        igual('viabilidad+logo: lee los primeros 12 de cada clase', r.porClase, [[['30'], 12], [['43'], 12]]);
+        igual('viabilidad+logo: busca una vez por imagen en Marcanet 2.0, en las clases del estudio', [r.busquedas, r.busqueda], [1, [['clases', 'imagen', 'porPagina'], true, [30, 43], 96]]);
+        igual('viabilidad+logo: ya no usa MARCia ni el Marcanet anterior', r.viejas, []);
         verificar('viabilidad+logo: el paso queda en verde', /vb-paso-ok/.test(r.paso), r.paso);
-        igual('viabilidad+logo: una vez por marca, en el orden de MARCia', r.titulos, ['CIRCULO VERDE', 'THE GLAMPING COMPANY', 'INEDIA']);
-        igual('viabilidad+logo: con su lugar', r.lugares, ['1.º', '1.º', '2.º']);
-        verificar('viabilidad+logo: con sus imágenes de MARCia', r.imagenes.length === 3 && r.imagenes.every(u => /^https:\/\/marcia\.impi\.gob\.mx\/marcas\/image\/RM/.test(u)), JSON.stringify(r.imagenes));
+        igual('viabilidad+logo: una vez por marca, en su mejor lugar; a igual lugar, primero lo vigente', r.titulos, ['CIRCULO VERDE', 'INEDIA', 'THE GLAMPING COMPANY']);
+        igual('viabilidad+logo: con su lugar dentro de su clase', r.lugares, ['1.º', '2.º', '2.º']);
+        igual('viabilidad+logo: con sus miniaturas del IMPI', r.imagenes, ['https://d2x7leg1if9j7v.cloudfront.net/MXS/2019/111111/thumb.png',
+            'https://d2x7leg1if9j7v.cloudfront.net/MXS/2020/2377940/thumb.png', 'https://d2x7leg1if9j7v.cloudfront.net/MXS/2020/2404330/thumb.png']);
         igual('viabilidad+logo: el logotipo buscado, en miniatura', r.propio, 'data:image/jpeg;base64,');
-        verificar('viabilidad+logo: explica que no se califican y la indexación de MARCia', /no dice cuánto se parecen/.test(r.nota) && /«02 Feb 2020»/.test(r.nota) && /13\/08\/2020/.test(r.nota), r.nota);
-        igual('viabilidad+logo: cada uno se puede abrir en MARCia', r.ver, 3);
+        verificar('viabilidad+logo: explica que no se califican y que lo reciente puede faltar', /no dice si se confunden/.test(r.nota) && /13\/08\/2020/.test(r.nota) && /podrían no estar/.test(r.nota) && !/MARCia/.test(r.nota), r.nota);
+        verificar('viabilidad+logo: no muestra el puntaje de la búsqueda por imagen', !/%/.test(r.texto) && !/0[.,]22/.test(r.texto), r.texto.slice(0, 300));
+        igual('viabilidad+logo: cada uno se puede abrir por su expediente', r.ver, ['1-2019-111111', '1-2020-2377940', '1-2020-2404330']);
         verificar('viabilidad+logo: la recomendación de revisarlos a ojo', r.recomendaciones.some(x => /^Revisa a ojo los 3 logotipos/.test(x)), r.recomendaciones.join(' | '));
         igual('viabilidad+logo: el estudio reciente guarda los logotipos y la miniatura', r.guardado, [3, true]);
 
@@ -2720,8 +2710,8 @@ async function probarViabilidadConLogotipo(navegador) {
         await page.click('[data-vb="csv"]');
         const csv = await esperaCsv.catch(() => null);
         const textoCsv = csv ? fs.readFileSync(await csv.path(), 'utf8') : '';
-        verificar('viabilidad+logo: el CSV trae los logotipos con su lugar e imagen', /Logotipos parecidos \(MARCia, búsqueda por imagen; sin calificar\)/.test(textoCsv) &&
-            /Lugar en MARCia,Marca/.test(textoCsv) && /\n1,CIRCULO VERDE,.*https:\/\/marcia\.impi\.gob\.mx\/marcas\/image\/RM201900111111/.test(textoCsv), textoCsv.slice(-500));
+        verificar('viabilidad+logo: el CSV trae los logotipos con su lugar e imagen', /Logotipos parecidos \(búsqueda por imagen; sin calificar\)/.test(textoCsv) &&
+            /Lugar,Marca/.test(textoCsv) && /\n1,CIRCULO VERDE,.*https:\/\/d2x7leg1if9j7v\.cloudfront\.net\/MXS\/2019\/111111\/thumb\.png/.test(textoCsv), textoCsv.slice(-500));
 
         await page.click('[data-vb="pdf"]');
         await page.waitForSelector('#rpdf-generar', { timeout: 5000 });
@@ -2735,14 +2725,14 @@ async function probarViabilidadConLogotipo(navegador) {
         } else {
             verificar('viabilidad+logo: el PDF se descarga', false);
         }
-        igual('viabilidad+logo: las miniaturas del PDF se piden al proxy', miniaturas.slice().sort(), ['RM201900111111', 'RM202002377940', 'RM202002404330']);
+        igual('viabilidad+logo: las imágenes del PDF se piden al proxy, por expediente', miniaturas.slice().sort(), ['1-2019-111111', '1-2020-2377940', '1-2020-2404330']);
 
         // Si la búsqueda por imagen falla, se reintenta sola y, si sigue, «Reintentar lo que faltó» la repite.
         await page.evaluate(() => { window.__logoFalla = true; window.__llamadas = []; });
         await page.click('#vb-ejecutar');
         await page.waitForFunction(() => { const s = document.querySelector('.vb-logotipo'); return s && /no respondió/.test(s.textContent); }, { timeout: 25000 }).catch(() => {});
         const fallo = await page.evaluate(() => ({
-            intentos: window.__llamadas.filter(l => l.ruta === '/marcia/imagen').length,
+            intentos: window.__llamadas.filter(l => l.ruta === '/marcanet2/figurativa').length,
             texto: (document.querySelector('.vb-logotipo') || {}).textContent || '',
             boton: !!document.querySelector('[data-vb="reintentar"]')
         }));
@@ -2753,9 +2743,10 @@ async function probarViabilidadConLogotipo(navegador) {
         await page.waitForFunction(() => document.querySelectorAll('.vb-logotipo .vb-logo-item').length === 3, { timeout: 20000 }).catch(() => {});
         const reintento = await page.evaluate(() => ({
             items: document.querySelectorAll('.vb-logotipo .vb-logo-item').length,
-            soloLogo: window.__llamadas.every(l => /^\/marcia\//.test(l.ruta)) && window.__llamadas.some(l => l.ruta === '/marcia/imagen')
+            busquedas: window.__llamadas.filter(l => l.ruta === '/marcanet2/fonetica' || l.ruta === '/marcanet2/simple').length,
+            logo: window.__llamadas.filter(l => l.ruta === '/marcanet2/figurativa').length
         }));
-        igual('viabilidad+logo: el reintento trae los logotipos, sin repetir lo demás', [reintento.items, reintento.soloLogo], [3, true]);
+        igual('viabilidad+logo: el reintento trae los logotipos, sin repetir las búsquedas por palabra', [reintento.items, reintento.busquedas, reintento.logo], [3, 0, 1]);
         igual('viabilidad+logo: sin errores de JavaScript', errores, []);
     } finally {
         await contexto.close();
@@ -2813,8 +2804,8 @@ async function probarCupoDeCartera(navegador) {
             out.limiteMedido = eventos().find(e => e[0] === 'limite_alcanzado');
             cerrarModal(); await pausa(200);
             out.siguenTres = document.querySelectorAll('#cm-lista tr[data-uid]').length;
-            // Desde MARCia: una nueva también topa; una que ya está, se abre.
-            await CARTERA_MARCAS.agregarDesde({ denominacion: 'NUEVA DE MARCIA', expediente: '9999999' }); await pausa(400);
+            // Desde la búsqueda de marcas: una nueva también topa; una que ya está, se abre.
+            await CARTERA_MARCAS.agregarDesde({ denominacion: 'NUEVA DE MARCANET', expediente: '9999999' }); await pausa(400);
             out.desdeMARCia = document.getElementById('modal-titulo').textContent;
             cerrarModal(); await pausa(200);
             await CARTERA_MARCAS.agregarDesde({ denominacion: 'DOS', expediente: '2700002' }); await pausa(400);
@@ -2850,7 +2841,7 @@ async function probarCupoDeCartera(navegador) {
         verificar('cupo: la cuarta abre el aviso del límite', /Límite de la cartera de marcas/.test(r.cuarta), r.cuarta);
         verificar('cupo: que dice cuántas caben y que las que hay siguen a la vista', /hasta 3 marcas en la cartera/.test(r.aviso) && /siguen a la vista/.test(r.aviso), r.aviso);
         igual('cupo: y no borra ni oculta nada', r.siguenTres, 3);
-        verificar('cupo: desde MARCia, una nueva también topa', /Límite de la cartera de marcas/.test(r.desdeMARCia), r.desdeMARCia);
+        verificar('cupo: desde la búsqueda de marcas, una nueva también topa', /Límite de la cartera de marcas/.test(r.desdeMARCia), r.desdeMARCia);
         verificar('cupo: una que ya está se abre para revisarla', /DOS/.test(r.yaEstaba), r.yaEstaba);
         verificar('servicios: el plazo ofrece ayuda de Empírica', !!r.servicio && /¿Te ayudamos a presentarla\?/.test(r.servicio.texto) && r.servicio.destino === '_blank', JSON.stringify(r.servicio));
         verificar('servicios: por WhatsApp, con la marca y el plazo', !!r.servicio && r.servicio.href.startsWith('https://wa.me/529981399930?text=') &&
@@ -5686,69 +5677,64 @@ async function probarViabilidadMarca(navegador) {
     const pausa = (ms) => page.waitForTimeout(ms);
 
     const simulador = (modo) => {
-        const fallaSIGA = modo === true;
-        window.__marcanetVacia = modo === 'marcanet-vacia';
-        // En el primer estudio, MARCia falla una vez su búsqueda principal (como hace a veces).
-        window.__marciaFallaUna = modo === false;
-        window.__marciaFallaClase = modo === 'marcia-clase' ? '43' : null;
-        // Con Marcanet vacía, tampoco se dejan leer las fichas de MARCia.
-        window.__marciaVistaFalla = modo === 'marcanet-vacia';
+        window.__modo = modo;
+        // En el primer estudio, la fonética falla una vez (como hace a veces el IMPI).
+        window.__foneticaFallaUna = modo === false;
         window.__llamadas = [];
-        window.__fonetica = 0;
-        const marca = (id, title, status, owners, classes) => ({ id, applicationNumber: id.slice(-6), registrationNumber: status === 'REGISTRADO' ? '9' + id.slice(-5) : '',
-            title, status, appType: 'REGISTRO DE MARCA', owners, dates: { application: '10/02/2019', expiry: '10/02/2029' }, goodsAndServices: '', classes: classes || [], images: '' });
+        const R = (a, e, denominacion, clases, titular) => ({ t: 1, a, e, denominacion, clases, titulares: [titular], tipoSolicitud: 'MARCA', tipoMarca: 'NOMINATIVA' });
+        const M = {
+            111111: R(2019, 111111, 'LUNA AZUL', '30', 'CAFES DEL SURESTE SA DE CV'),
+            222222: R(2019, 222222, 'LUNA AZUL', '43', 'CAFES DEL SURESTE SA DE CV'),
+            888888: R(2017, 888888, 'LUNA ASUL', '30', 'TOSTADORES DEL GOLFO  '),
+            333333: R(2015, 333333, 'LUNA ROJA', '30', 'ALIMENTOS ROJOS SA'),
+            444444: R(2018, 444444, 'LA LUNA AZUL CAFETERIA', '43', 'JUAN LOPEZ'),
+            777777: R(2020, 777777, 'LUNA AZUL', '25', 'MODAS LUNA AZUL SA'),
+            999999: R(2021, 999999, 'LUNARES', '25', 'BOUTIQUE LUNARES'),
+            123456: R(2020, 123456, 'LUNAZUL', '3', 'COSMETICOS  LUNAZUL SA'),
+            555555: R(2010, 555555, 'SOL Y MAR', '43', 'MARISCOS SA')
+        };
+        // Estatus y vigencia (result-details): LUNA ROJA terminó sin registro; LUNAZUL sigue en trámite.
+        const E = {
+            111111: { registro: 911111, vigencia: '2029-02-10', estatus: 'Concedido', presentacion: '2019-02-10' },
+            222222: { registro: 922222, vigencia: '2029-03-01', estatus: 'Concedido', presentacion: '2019-03-01' },
+            888888: { registro: 988888, vigencia: '2027-05-01', estatus: 'Concedido', presentacion: '2017-05-01' },
+            333333: { registro: null, vigencia: null, estatus: 'Terminado', presentacion: '2015-03-01' },
+            444444: { registro: 944444, vigencia: '2028-06-01', estatus: 'Concedido', presentacion: '2018-06-01' },
+            777777: { registro: 977777, vigencia: '2030-01-01', estatus: 'Concedido', presentacion: '2020-01-01' },
+            999999: { registro: 999990, vigencia: '2031-01-01', estatus: 'Concedido', presentacion: '2021-01-01' },
+            123456: { registro: null, vigencia: null, estatus: 'En trámite', presentacion: '2020-05-05' },
+            555555: { registro: 955555, vigencia: '2030-06-01', estatus: 'Concedido', presentacion: '2010-06-01' }
+        };
+        const F = { 111111: [30, 'CAFÉ EN GRANO; CAFÉ MOLIDO.'], 222222: [43, 'SERVICIOS DE CAFETERÍA.'], 888888: [30, 'CAFÉ TOSTADO.'], 333333: [30, 'CAFÉ.'],
+            444444: [43, 'CAFETERÍA.'], 777777: [25, 'ROPA.'], 999999: [25, 'ROPA.'], 123456: [3, 'COSMÉTICOS.'], 555555: [43, 'RESTAURANTE.'] };
+        const conEstatus = e => Object.assign({}, M[e], E[e]);
+        const fonetica = (lista) => lista.map(([e, p]) => Object.assign({}, M[e], { puntaje: p }));
         window.proxyFetch = async (ruta, opciones) => {
             const body = opciones && opciones.body ? JSON.parse(opciones.body) : null;
             window.__llamadas.push({ ruta, body, cliente: ((opciones && opciones.headers) || {})['X-IMPI-Client'] || null });
-            if (ruta === '/marcia/csrf') return {};
-            if (ruta === '/marcia/search') return { id: (body.query.titleOption || 'identica') + ':' + body.query.title.toUpperCase(), count: 5 };
-            if (ruta === '/marcia/results') {
-                const [opcion, titulo] = body.searchId.split(':');
-                const clase = body.niceClassFilter[0];
-                if (window.__marciaFallaUna && opcion === 'similar' && clase === '30') { window.__marciaFallaUna = false; throw new Error('Unexpected end of JSON input'); }
-                if (window.__marciaFallaClase && clase === window.__marciaFallaClase) throw new Error('Unexpected end of JSON input');
-                let r = [];
-                if (opcion === 'similar' && titulo === 'LUNA AZUL' && clase === '30') {
-                    r = [marca('RM201900111111', 'LUNA AZUL', 'REGISTRADO', ['CAFES DEL SURESTE SA DE CV']),
-                         marca('RM201500333333', 'LUNA ROJA', 'REGISTRADO', ['ALIMENTOS ROJOS SA']),
-                         marca('RM201700888888', 'LUNA ASUL', 'REGISTRADO', ['TOSTADORES DEL GOLFO  '])];
-                }
-                if (opcion === 'similar' && titulo === 'LUNA AZUL' && clase === '43') {
-                    // Otro expediente de LUNA AZUL del mismo titular: una sola marca.
-                    r = [marca('RM201800444444', 'LA LUNA AZUL CAFETERIA', 'REGISTRADO', ['JUAN LOPEZ']),
-                         marca('RM201000555555', 'SOL Y MAR', 'REGISTRADO', ['MARISCOS SA']),
-                         marca('RM201900222222', 'LUNA AZUL', 'REGISTRADO', ['CAFES DEL SURESTE SA DE CV'])];
-                }
-                if (opcion === 'identica' && !clase) r = [marca('RM202000777777', 'LUNA AZUL', 'REGISTRADO', ['MODAS LUNA AZUL SA'], [25]),
-                    marca('RM202100999999', 'LUNARES', 'REGISTRADO', ['BOUTIQUE LUNARES'], [25])];
-                return { resultPage: r, totalResults: r.length, aggregates: { NICE_CLASSES: [{ key: '30', docCount: 2 }, { key: '43', docCount: 1 }] } };
+            const modo = window.__modo;
+            const busqueda = ruta === '/marcanet2/fonetica' || ruta === '/marcanet2/simple';
+            if (busqueda && modo === 'marcanet-caida') throw new Error('Marcanet (IMPI) no está respondiendo');
+            if (ruta === '/marcanet2/fonetica') {
+                const todas = !(body.clases || []).length;
+                if (todas && modo === 'marcanet-medias') throw new Error('Marcanet (IMPI) no está respondiendo');
+                if (todas) return { total: 3, results: fonetica([[777777, 100], [123456, 92], [999999, 90]]) };
+                if (window.__foneticaFallaUna) { window.__foneticaFallaUna = false; throw new Error('Marcanet (IMPI) no está respondiendo'); }
+                return { total: 5, results: fonetica([[111111, 100], [222222, 100], [888888, 95], [333333, 80], [444444, 78]]) };
             }
-            // La ficha de MARCia de cada expediente: su clase y lo que ampara.
-            if (ruta.startsWith('/marcia/view/')) {
-                if (window.__marciaVistaFalla) throw new Error('HTTP 500');
-                const id = ruta.slice('/marcia/view/'.length);
-                const fichas = { RM201900111111: [30, 'CAFÉ EN GRANO; CAFÉ MOLIDO.'], RM201900222222: [43, 'SERVICIOS DE CAFETERÍA.'], RM201700888888: [30, 'CAFÉ TOSTADO.'],
-                    RM201500333333: [30, 'CAFÉ.'], RM201800444444: [43, 'CAFETERÍA.'], RM202000777777: [25, 'ROPA.'], RM202100999999: [25, 'ROPA.'], RM202000123456: [3, 'COSMÉTICOS.'] };
-                if (!fichas[id]) throw new Error('HTTP 404');
-                return { details: { generalInformation: { applicationNumber: id.slice(-6) }, productsAndServices: [{ classes: fichas[id][0], goodsAndServices: fichas[id][1] }] },
-                    result: { id, applicationNumber: id.slice(-6), status: 'REGISTRADO' } };
+            if (ruta === '/marcanet2/simple') {
+                const t = String(body.texto || '').toUpperCase();
+                if (t === 'LUNA AZUL') return { total: 1, results: [conEstatus(444444)] };
+                if (t === 'LUNA') return { total: 2, results: [conEstatus(444444), conEstatus(555555)] };
+                return { total: 0, results: [] };
             }
-            if (ruta === '/marcanet/fonetica') {
-                // La primera llega vacía, como hace Marcanet con la sesión recién abierta.
-                window.__fonetica = (window.__fonetica || 0) + 1;
-                // LUNAZUL solo está en Marcanet, sin fecha: su año sale de su ficha.
-                return { results: window.__fonetica === 1 || window.__marcanetVacia ? [] : [{ 'Denominación': 'LUNA AZUL', 'Expediente': '111111', 'Clase': '30', 'Titular': 'CAFES DEL SURESTE', 'Situación': 'REGISTRADA' },
-                    { 'Denominación': 'LUNAZUL', 'Expediente': '123456', 'Clase': '3', 'Titular': 'COSMETICOS  LUNAZUL SA' }] };
-            }
-            // La ficha de cada expediente: LUNA ROJA resulta abandonada.
-            if (ruta === '/marcanet/full-detail') {
-                if (body.expediente === '333333') return { detail: { 'Fecha de presentación': '01/03/2015', 'Denominación': 'LUNA ROJA', '1': 'Publicado en la Gaceta, Solicitudes Abandonadas' } };
-                if (body.expediente === '111111') return { detail: { 'Fecha de presentación': '10/02/2019', 'Número de registro': '911111', 'Fecha de vigencia': '10/02/2029', 'Denominación': 'LUNA AZUL' } };
-                if (body.expediente === '123456') return { detail: { 'Fecha de presentación': '05/05/2020 10:00:00 AM', 'Denominación': 'LUNAZUL' } };
-                return { detail: {} };
+            if (ruta === '/marcanet2/detalles') return { results: (body.claves || []).filter(k => E[k.e]).map(k => conEstatus(k.e)) };
+            if (ruta === '/marcanet2/expediente') {
+                const f = F[body.e];
+                return { expediente: f ? { productos: [{ clase: f[0], texto: f[1] }], titulares: M[body.e].titulares } : null };
             }
             if (ruta === '/siga/search') {
-                if (fallaSIGA) throw new Error('HTTP 502');
+                if (modo === true) throw new Error('HTTP 502');
                 // El historial de un antecedente, buscado por su nombre.
                 if (body.Busqueda === 'LUNA ASUL') return { successed: true, data: [{ fichaId: 31, gaceta: 'Conservación de los Derechos', seccion: 'Marcas Renovadas en el Mes',
                     fechaPuestaCirculacion: '15/03/2024', datos: [{ descripcion: 'Expediente', datoTxt: '888888' }, { descripcion: 'Denominación', datoTxt: 'LUNA ASUL' }] }] };
@@ -5766,6 +5752,7 @@ async function probarViabilidadMarca(navegador) {
         await page.evaluate(() => navegarA('impi'));
         await page.evaluate(simulador, false);
         await pausa(200);
+        const texto = async (sel) => (await page.textContent(sel)).replace(/\s+/g, ' ');
 
         igual('viabilidad: es la pestaña que abre IMPI', await page.isVisible('#vb-form'), true);
         verificar('viabilidad: el aviso de que los resultados no son concluyentes, a la vista antes de buscar',
@@ -5785,48 +5772,40 @@ async function probarViabilidadMarca(navegador) {
         igual('viabilidad: las clases elegidas, sin repetir', await page.locator('#vb-clases-elegidas .vb-chip').count(), 2);
         await page.fill('#vb-solicitante', 'Juan López');
         await page.click('#vb-ejecutar');
-        await page.waitForSelector('.vb-reporte', { timeout: 15000 });
+        await page.waitForSelector('.vb-reporte', { timeout: 20000 });
         await pausa(300);
 
-        const llamadas = await page.evaluate(() => window.__llamadas.map(l => l.ruta + ' ' + JSON.stringify(l.body ? (l.body.niceClassFilter || l.body.clase || (l.body.query && l.body.query.titleOption) || l.body.Busqueda || '') : '')));
-        verificar('viabilidad: consulta las tres fuentes', ['/marcia/search', '/marcanet/fonetica', '/siga/search'].every(r => llamadas.some(l => l.startsWith(r))), llamadas.join(' | '));
-        igual('viabilidad: si MARCia falla una clase, la repite y el estudio sale completo',
-            [await page.evaluate(() => window.__llamadas.filter(l => l.ruta === '/marcia/results' && l.body.searchId === 'similar:LUNA AZUL' && l.body.niceClassFilter[0] === '30').length),
-             /MARCia 8 resultados revisados/.test((await page.textContent('.vb-fuentes')).replace(/\s+/g, ' '))], [2, true]);
-        verificar('viabilidad: MARCia busca parecidas y también idénticas', llamadas.includes('/marcia/search "similar"') && llamadas.includes('/marcia/search ""'), llamadas.join(' | '));
-        verificar('viabilidad: pide a MARCia cada clase que tiene resultados', llamadas.includes('/marcia/results ["30"]') && llamadas.includes('/marcia/results ["43"]'));
-        const foneticas = await page.evaluate(() => window.__llamadas.filter(l => l.ruta === '/marcanet/fonetica').map(l => l.body));
-        igual('viabilidad: Marcanet no filtra por clase: una sola búsqueda (repetida una vez si llega vacía)',
-            foneticas.map(b => b.clase + '/' + b.maxResultados), ['30/60', '30/60']);
-        const fichas = await page.evaluate(() => window.__llamadas.filter(l => l.ruta === '/marcanet/full-detail').map(l => l.body.expediente));
-        verificar('viabilidad: confirma en Marcanet el estatus de los de riesgo alto y medio', fichas.includes('111111') && fichas.includes('333333'), fichas.join(', '));
-        verificar('viabilidad: y lo dice en los pasos', /estatus y vigencia/.test(await page.textContent('#vb-progreso')));
-        const vistas = await page.evaluate(() => window.__llamadas.filter(l => l.ruta.startsWith('/marcia/view/')).map(l => l.ruta.slice('/marcia/view/'.length)));
-        igual('viabilidad: lee en MARCia la clase y los productos de todos los que se parecen, primero los de riesgo alto y medio',
-            [vistas.slice(0, 3).sort(), vistas.slice().sort()], [['RM201700888888', 'RM201900111111', 'RM201900222222'],
-                ['RM201500333333', 'RM201700888888', 'RM201800444444', 'RM201900111111', 'RM201900222222', 'RM202000123456', 'RM202000777777', 'RM202100999999']]);
-        const progreso = (await page.textContent('#vb-progreso')).replace(/\s+/g, ' ');
-        verificar('viabilidad: y lo dice en los pasos y en las fuentes', /MARCia: clase y productos de los 3 antecedentes principales/.test(progreso) &&
-            /Marcanet: fecha y estatus de 1 antecedente más/.test(progreso) && /MARCia: clase y productos de 5 antecedentes más/.test(progreso) &&
-            /Fichas de MARCia 8 de 8 \(clase y productos\)/.test((await page.textContent('.vb-fuentes')).replace(/\s+/g, ' ')),
-            progreso + ' | ' + (await page.textContent('.vb-fuentes')).replace(/\s+/g, ' '));
-        igual('viabilidad: al que solo está en Marcanet se le pide su ficha para saber su año (y su estatus)',
-            await page.evaluate(() => window.__llamadas.filter(l => l.ruta === '/marcanet/full-detail' && l.body.expediente === '123456').length), 1);
-        const historial = await page.evaluate(() => window.__llamadas.filter(l => l.ruta === '/siga/search').map(l => l.body.Busqueda));
+        const ll = await page.evaluate(() => window.__llamadas.map(l => ({ ruta: l.ruta, body: l.body })));
+        const rutas1 = ll.map(l => l.ruta);
+        verificar('viabilidad: consulta Marcanet 2.0 y SIGA', ['/marcanet2/fonetica', '/marcanet2/simple', '/siga/search'].every(r => rutas1.includes(r)), rutas1.join(' | '));
+        igual('viabilidad: ya no usa MARCia ni el Marcanet anterior', rutas1.filter(r => /^\/(marcia|marcanet)\//.test(r)), []);
+        const foneticas = ll.filter(l => l.ruta === '/marcanet2/fonetica').map(l => l.body);
+        igual('viabilidad: la fonética, en tus clases y las relacionadas (repetida una vez si falla) y, aparte, las casi iguales en todas',
+            foneticas.map(b => b.umbral + ':' + b.clases.join(' ')), ['75:30 43 29 31 32 33 39 41', '90:', '75:30 43 29 31 32 33 39 41']);
+        verificar('viabilidad: si la fonética falla una vez, la repite y el estudio sale completo', /Marcanet 9 resultados revisados/.test(await texto('.vb-fuentes')), await texto('.vb-fuentes'));
+        igual('viabilidad: busca las que contienen la denominación y cada palabra distintiva',
+            ll.filter(l => l.ruta === '/marcanet2/simple').map(l => l.body.texto + (l.body.paginas ? '/' + l.body.paginas : '')), ['Luna Azul', 'LUNA/2', 'AZUL/2']);
+        const detalles = ll.filter(l => l.ruta === '/marcanet2/detalles').map(l => l.body.claves.map(k => k.e)).flat();
+        igual('viabilidad: pide el estatus y la vigencia de lo que la fonética trajo sin ellos', detalles.slice().sort(), [111111, 123456, 222222, 333333, 777777, 888888, 999999]);
+        const fichas = ll.filter(l => l.ruta === '/marcanet2/expediente').map(l => l.body.e);
+        igual('viabilidad: lee la clase y los productos de los antecedentes principales', fichas.slice().sort(), [111111, 222222, 888888]);
+        const progreso = await texto('#vb-progreso');
+        verificar('viabilidad: y lo dice en los pasos y en las fuentes', /Marcanet: estatus y vigencia de 7 antecedentes 7 de 7/.test(progreso) &&
+            /Marcanet: clase y productos de los 3 antecedentes principales 3 de 3/.test(progreso) &&
+            /Fichas de Marcanet 3 de 3 \(clase y productos\)/.test(await texto('.vb-fuentes')), progreso + ' | ' + await texto('.vb-fuentes'));
+        const historial = ll.filter(l => l.ruta === '/siga/search').map(l => l.body.Busqueda);
         igual('viabilidad: busca en SIGA la denominación y el nombre de los antecedentes principales', historial, ['Luna Azul', 'LUNA ASUL']);
-        verificar('viabilidad: busca también cada palabra distintiva', llamadas.includes('/marcia/search "similar"') && await page.evaluate(() =>
-            window.__llamadas.some(l => l.ruta === '/marcia/search' && l.body.query.title === 'LUNA') && window.__llamadas.some(l => l.ruta === '/marcia/search' && l.body.query.title === 'AZUL')));
 
         const dictamen = await page.textContent('.vb-dictamen');
         verificar('viabilidad: el dictamen es "baja" por la idéntica en la misma clase', /Viabilidad baja/.test(dictamen), dictamen);
         const filas = await page.$$eval('.vb-tabla tbody tr', trs => trs.map(tr => tr.innerText.replace(/\s+/g, ' ')));
-        verificar('viabilidad: la marca que vieron MARCia y Marcanet sale una vez, con las dos fuentes',
-            filas.filter(f => /^\s*Alto LUNA AZUL/.test(f)).length === 1 && filas.some(f => /LUNA AZUL.*MARCia, Marcanet/.test(f)), filas.join('\n'));
         const azul = filas.find(f => /^\s*Alto LUNA AZUL/.test(f)) || '';
-        verificar('viabilidad: los dos expedientes de LUNA AZUL de un mismo titular van en una fila', /Reg\. 911111 y 1 más/.test(azul) && /Sus 2 expedientes/.test(azul) && /30, 43/.test(azul), azul);
-        verificar('viabilidad: con lo que ampara, según su ficha en MARCia', /Ampara: 30: CAFÉ EN GRANO; CAFÉ MOLIDO\./.test(azul) && /Misma clase, según MARCia/.test(azul), azul);
+        verificar('viabilidad: los dos expedientes de LUNA AZUL de un mismo titular van en una fila',
+            filas.filter(f => /^\s*Alto LUNA AZUL/.test(f)).length === 1 && /Reg\. 911111 y 1 más/.test(azul) && /Sus 2 expedientes/.test(azul) && /30, 43/.test(azul), filas.join('\n'));
+        verificar('viabilidad: con su estatus y lo que ampara, según su ficha en Marcanet',
+            /REGISTRADA, vigente hasta 10\/02\/2029 según su ficha en Marcanet/.test(azul) && /Ampara: 30: CAFÉ EN GRANO; CAFÉ MOLIDO\./.test(azul) && /Misma clase/.test(azul), azul);
         await page.click('.vb-miembros summary');
-        const deLaMarca = (await page.textContent('.vb-miembros')).replace(/\s+/g, ' ');
+        const deLaMarca = await texto('.vb-miembros');
         verificar('viabilidad: y se ven sus expedientes, cada uno con su clase', /Reg\. 911111 · clase 30/.test(deLaMarca) && /Reg\. 922222 · clase 43/.test(deLaMarca), deLaMarca);
         verificar('viabilidad: la del mismo solicitante no es obstáculo', filas.some(f => /Propia LA LUNA AZUL CAFETERIA/.test(f)), filas.join('\n'));
         verificar('viabilidad: la idéntica en otra clase sale como riesgo bajo', filas.some(f => /Bajo LUNA AZUL.*25/.test(f)), filas.join('\n'));
@@ -5836,6 +5815,8 @@ async function probarViabilidadMarca(navegador) {
         verificar('viabilidad: pero se cuenta como descartado', /1 descartado por no parecerse/.test(await page.textContent('.vb-conteo')) &&
             /Se descartaron 1 resultado/.test(await page.textContent('.vb-reporte')), await page.textContent('.vb-conteo'));
         verificar('viabilidad: y las publicaciones en Gaceta', /LUNA AZUL CAFÉ/.test(await page.textContent('.vb-reporte')));
+        verificar('viabilidad: cada antecedente se abre por su expediente', await page.evaluate(() =>
+            Array.from(document.querySelectorAll('.vb-tabla [data-vb="detalle"]')).map(b => b.getAttribute('data-id')).includes('1-2017-888888')));
 
         // Acciones del reporte.
         const espera = page.waitForEvent('download', { timeout: 8000 });
@@ -5845,10 +5826,10 @@ async function probarViabilidadMarca(navegador) {
         if (descarga) {
             const csv = fs.readFileSync(await descarga.path(), 'utf8');
             verificar('viabilidad: el CSV trae dictamen y antecedentes', /Viabilidad baja/.test(csv) && /LUNA ROJA/.test(csv), csv.slice(0, 200));
-            verificar('viabilidad: y el aviso', /Aviso,.*nunca son concluyentes/.test(csv));
+            verificar('viabilidad: y el aviso, con las fuentes de ahora', /Aviso,.*\(Marcanet 2\.0 y SIGA del IMPI\).*nunca son concluyentes/.test(csv), csv.slice(0, 600));
             verificar('viabilidad: y también los descartados, marcados', /\ndescartado,SOL Y MAR,/.test(csv), csv);
             verificar('viabilidad: con su historial en Gaceta', /Renovada 15\/03\/2024/.test(csv));
-            verificar('viabilidad: y de qué fichas salió cada dato', /,Fichas leídas\r?\n/.test(csv) && /,LUNA AZUL,111111,.*,Marcanet MARCia\r?\n/.test(csv), csv.split('\n').slice(4, 7).join('\n'));
+            verificar('viabilidad: y de qué fichas salió cada dato', /,Fichas leídas\r?\n/.test(csv) && /\nalto,LUNA AZUL,111111,911111,.*,Marcanet\r?\n/.test(csv), csv.split('\n').slice(4, 7).join('\n'));
         }
         // El PDF con el formato de Empírica: se piden para quién es y quién lo presenta.
         await page.click('[data-vb="pdf"]');
@@ -5871,19 +5852,19 @@ async function probarViabilidadMarca(navegador) {
         verificar('viabilidad: se guarda como nota', await page.evaluate(async () => (await obtenerNotas()).some(n => /Viabilidad de marca: Luna Azul/.test(n.titulo) && /DICTAMEN/.test(n.contenido))));
         await page.click('[data-vb="vigilar"]');
         await pausa(700);
-        const vigiladas = await page.evaluate(() => savedSearchesState.searches.map(s => (s.tool || 'siga') + ':' + (s.subtype || '') + ':' + s.query));
-        verificar('viabilidad: vigila la denominación en Gaceta y la marca de riesgo alto',
-            vigiladas.includes('siga::Luna Azul') && vigiladas.some(v => v.startsWith('marcia:marca:')), vigiladas.join(' | '));
+        const vigiladas = await page.evaluate(() => savedSearchesState.searches.map(s => (s.tool || 'siga') + ':' + (s.subtype || '') + ':' + (s.markId || s.query)));
+        verificar('viabilidad: vigila la denominación en Gaceta y las marcas de riesgo alto, por su expediente en Marcanet 2.0',
+            vigiladas.includes('siga::Luna Azul') && vigiladas.includes('marcia:marca:1-2017-888888') && vigiladas.some(v => /^marcia:marca:1-2019-(111111|222222)$/.test(v)), vigiladas.join(' | '));
         igual('viabilidad: lo ya publicado no llegará como novedad en la primera revisión',
             await page.evaluate(() => (savedSearchesState.searches.find(s => s.query === 'Luna Azul') || {}).lastFichaIds), [7]);
         await page.click('[data-vb="ver-bajos"]');
         await pausa(200);
         verificar('viabilidad: se pueden ver también los de riesgo bajo', /Ocultar/.test(await page.textContent('[data-vb="ver-bajos"]')));
         const conBajos = await page.$$eval('.vb-tabla tbody tr', trs => trs.map(tr => tr.innerText.replace(/\s+/g, ' ')));
-        verificar('viabilidad: la abandonada, según su ficha, ya no estorba', conBajos.some(f => /Bajo LUNA ROJA.*ABANDONADA.*ficha en Marcanet/.test(f)), conBajos.join('\n'));
+        verificar('viabilidad: la que terminó sin registro ya no estorba', conBajos.some(f => /Bajo LUNA ROJA.*CONCLUIDA SIN REGISTRO según su ficha en Marcanet/.test(f)), conBajos.join('\n'));
         verificar('viabilidad: los bajos que sí se parecen aparecen al pedirlos', conBajos.some(f => /Bajo LUNARES/.test(f)) && !conBajos.some(f => /SOL Y MAR/.test(f)), conBajos.join('\n'));
-        verificar('viabilidad: también con su clase según MARCia y su titular sin espacios de más',
-            conBajos.some(f => /Bajo LUNAZUL Exp\. 123456 3 Otra clase, según MARCia EN TRÁMITE según su ficha en Marcanet COSMETICOS LUNAZUL SA/.test(f)), conBajos.join('\n'));
+        verificar('viabilidad: la que está en trámite, con su titular sin espacios de más',
+            conBajos.some(f => /Bajo LUNAZUL Exp\. 123456 3 Otra clase EN TRÁMITE COSMETICOS LUNAZUL SA/.test(f)), conBajos.join('\n'));
 
         // Estudios recientes.
         verificar('viabilidad: queda en los estudios recientes', /Luna Azul/.test(await page.textContent('#vb-recientes')));
@@ -5893,57 +5874,51 @@ async function probarViabilidadMarca(navegador) {
         await page.click('[data-vb="repetir-reciente"]');
         await page.waitForFunction(() => /no respondió/.test((document.querySelector('.vb-dictamen') || {}).textContent || ''), null, { timeout: 15000 }).catch(() => {});
         verificar('viabilidad: si SIGA falla, el dictamen avisa que es parcial', /SIGA no respondió/.test(await page.textContent('.vb-dictamen')));
-        verificar('viabilidad: y la fuente aparece sin respuesta', /SIGA sin respuesta/.test((await page.textContent('.vb-fuentes')).replace(/\s+/g, ' ')));
+        verificar('viabilidad: y la fuente aparece sin respuesta', /SIGA sin respuesta/.test(await texto('.vb-fuentes')));
 
-        // Marcanet a veces responde vacía: se espera y se repite; si sigue
-        // vacía, no se da por hecho que "no hay nada".
-        await page.evaluate(simulador, 'marcanet-vacia');
+        // Si Marcanet 2.0 no responde (ni al repetir cada búsqueda), no se da
+        // por hecho que "no hay nada": el estudio no concluye.
+        await page.evaluate(simulador, 'marcanet-caida');
         // Es el tercer estudio y el plan gratuito da dos: este va con Premium.
         await page.evaluate(() => { estadoPremium.activo = true; estadoPremium.codigo = 'LIC-PRUEBA'; estadoPremium.dispositivoId = 'D'; });
         await page.click('[data-vb="repetir-reciente"]');
-        await page.waitForFunction(() => /Marcanet no respondió/.test((document.querySelector('.vb-dictamen') || {}).textContent || ''), null, { timeout: 30000 }).catch(() => {});
-        verificar('viabilidad: Marcanet vacía tres veces cuenta como sin respuesta, no como "no hay nada"',
-            /Marcanet no respondió/.test(await page.textContent('.vb-dictamen')) &&
-            /Marcanet sin respuesta: respondió vacía tres veces/.test((await page.textContent('.vb-fuentes')).replace(/\s+/g, ' ')),
-            (await page.textContent('.vb-fuentes')).replace(/\s+/g, ' '));
-        igual('viabilidad: antes la pidió tres veces, con pausas', await page.evaluate(() => window.__fonetica), 3);
-        const clientes = await page.evaluate(() => window.__llamadas.filter(l => l.ruta === '/marcanet/fonetica').map(l => l.cliente));
-        verificar('viabilidad: la tercera, con una sesión nueva en el proxy (otro identificador de cliente)',
-            clientes.length === 3 && clientes[0] === null && clientes[1] === null && /-m[0-9a-z]+$/.test(clientes[2] || ''), JSON.stringify(clientes));
+        await page.waitForFunction(() => /No se pudo concluir/.test((document.querySelector('.vb-dictamen') || {}).textContent || ''), null, { timeout: 30000 }).catch(() => {});
+        verificar('viabilidad: sin Marcanet 2.0 el dictamen es «No se pudo concluir», no "no hay nada"',
+            /No se pudo concluir/.test(await page.textContent('.vb-dictamen')) && /\(Marcanet\) no respondió/.test(await page.textContent('.vb-dictamen')) &&
+            /Marcanet sin respuesta: Marcanet \(IMPI\) no está respondiendo/.test(await texto('.vb-fuentes')), await texto('.vb-fuentes'));
+        igual('viabilidad: antes repitió cada búsqueda una vez', await page.evaluate(() => [window.__llamadas.filter(l => l.ruta === '/marcanet2/fonetica').length,
+            window.__llamadas.filter(l => l.ruta === '/marcanet2/simple').length]), [4, 6]);
         verificar('viabilidad: el reporte ofrece reintentar lo que faltó', await page.isVisible('[data-vb="reintentar"]'));
-        verificar('viabilidad: y avisa que no se leyó ninguna ficha de MARCia', /Fichas de MARCia 0 de \d/.test((await page.textContent('.vb-fuentes')).replace(/\s+/g, ' ')),
-            (await page.textContent('.vb-fuentes')).replace(/\s+/g, ' '));
 
         // Reintentar: Marcanet ya responde. Solo se pide lo que faltó y no
         // cuenta como otro estudio.
         const cuotasAntes = pedidasCuota;
         const recientesAntes = await page.evaluate(() => JSON.parse(localStorage.getItem('impi_estudios_viabilidad') || '[]').length);
-        await page.evaluate(() => { window.__llamadas = []; window.__marcanetVacia = false; window.__marciaVistaFalla = false; window.__fonetica = 1; });   // la siguiente ya trae resultados
+        await page.evaluate(() => { window.__llamadas = []; window.__modo = 'bien'; });
         await page.click('[data-vb="reintentar"]');
-        await page.waitForFunction(() => !/no respondió/.test((document.querySelector('.vb-dictamen') || {}).textContent || ''), null, { timeout: 20000 }).catch(() => {});
-        const rutas = await page.evaluate(() => window.__llamadas.map(l => l.ruta));
-        verificar('reintentar: completa el estudio (Marcanet ya cuenta)', !/no respondió/.test(await page.textContent('.vb-dictamen')) &&
-            /Marcanet 2 resultados revisados/.test((await page.textContent('.vb-fuentes')).replace(/\s+/g, ' ')), (await page.textContent('.vb-fuentes')).replace(/\s+/g, ' '));
-        verificar('reintentar: solo vuelve a pedir lo que faltó (no MARCia ni SIGA de nuevo)',
-            rutas.includes('/marcanet/fonetica') && !rutas.includes('/marcia/search') && !rutas.includes('/siga/search'), rutas.join(', '));
-        verificar('reintentar: también vuelve a pedir las fichas de MARCia que no se leyeron', rutas.some(r => r.startsWith('/marcia/view/')) &&
-            /Fichas de MARCia (\d) de \1/.test((await page.textContent('.vb-fuentes')).replace(/\s+/g, ' ')), (await page.textContent('.vb-fuentes')).replace(/\s+/g, ' '));
+        await page.waitForFunction(() => !/No se pudo concluir|no respondió/.test((document.querySelector('.vb-dictamen') || {}).textContent || ''), null, { timeout: 20000 }).catch(() => {});
+        const despues = await page.evaluate(() => window.__llamadas.map(l => ({ ruta: l.ruta, busqueda: l.body && l.body.Busqueda })));
+        verificar('reintentar: completa el estudio (Marcanet ya cuenta)', !/No se pudo concluir|no respondió/.test(await page.textContent('.vb-dictamen')) &&
+            /Marcanet 9 resultados revisados/.test(await texto('.vb-fuentes')), await texto('.vb-fuentes'));
+        verificar('reintentar: solo vuelve a pedir lo que faltó (no la búsqueda principal de SIGA)',
+            despues.some(l => l.ruta === '/marcanet2/fonetica') && !despues.some(l => l.ruta === '/siga/search' && l.busqueda === 'Luna Azul'), JSON.stringify(despues));
+        verificar('reintentar: y completa lo que sigue a Marcanet: estatus y fichas', despues.some(l => l.ruta === '/marcanet2/detalles') && despues.some(l => l.ruta === '/marcanet2/expediente') &&
+            /Fichas de Marcanet 3 de 3/.test(await texto('.vb-fuentes')), await texto('.vb-fuentes'));
         igual('reintentar: no cuenta como otro estudio', pedidasCuota, cuotasAntes);
         igual('reintentar: completa el estudio reciente, no agrega otro',
             await page.evaluate(() => JSON.parse(localStorage.getItem('impi_estudios_viabilidad') || '[]').length), recientesAntes);
         verificar('reintentar: ya completo, el botón desaparece', !(await page.isVisible('[data-vb="reintentar"]')));
 
-        // MARCia falla una clase aunque se repita: lo de las otras clases se
-        // queda, y el estudio dice que MARCia respondió a medias.
-        await page.evaluate(simulador, 'marcia-clase');
-        await page.evaluate(() => { window.__fonetica = 1; });
+        // Una búsqueda de Marcanet falla aunque se repita: lo de las otras se
+        // queda, y el estudio dice que Marcanet respondió a medias.
+        await page.evaluate(simulador, 'marcanet-medias');
         await page.click('[data-vb="repetir-reciente"]');
         await page.waitForFunction(() => /a medias/.test((document.querySelector('.vb-dictamen') || {}).textContent || ''), null, { timeout: 30000 }).catch(() => {});
-        const fuentesMedias = (await page.textContent('.vb-fuentes')).replace(/\s+/g, ' ');
-        verificar('MARCia a medias: conserva las otras clases y dice cuál faltó',
-            /MARCia respondió a medias; el resultado es parcial/.test(await page.textContent('.vb-dictamen')) && /faltaron las clases 43/.test(fuentesMedias) &&
+        const fuentesMedias = await texto('.vb-fuentes');
+        verificar('Marcanet a medias: conserva las otras búsquedas y lo dice',
+            /Marcanet respondió a medias; el resultado es parcial/.test(await page.textContent('.vb-dictamen')) && /Marcanet 6 resultados revisados; a medias/.test(fuentesMedias) &&
             (await page.$$eval('.vb-tabla tbody tr', trs => trs.map(t => t.innerText))).some(t => /LUNA AZUL/.test(t)), fuentesMedias);
-        verificar('MARCia a medias: se puede reintentar', await page.isVisible('[data-vb="reintentar"]'));
+        verificar('Marcanet a medias: se puede reintentar', await page.isVisible('[data-vb="reintentar"]'));
 
         // En el teléfono.
         await page.setViewportSize({ width: 390, height: 844 });

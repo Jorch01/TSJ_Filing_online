@@ -33,10 +33,15 @@ const INICIO = '// ==================== MARCANET 2.0 (INICIO) ==================
 const FIN = '// ==================== MARCANET 2.0 (FIN) ====================';
 
 function cargar() {
-    const W = { JSON, Math, Date, Promise, String, Number, Array, Object, RegExp, Error, Set, decodeURIComponent, encodeURIComponent };
+    const W = { JSON, Math, Date, Promise, String, Number, Array, Object, RegExp, Error, Set, Uint8Array, TextEncoder, Response, crypto: globalThis.crypto, atob, btoa, escape, decodeURIComponent, encodeURIComponent };
     vm.createContext(W);
-    vm.runInContext(FUENTE.slice(FUENTE.indexOf(INICIO), FUENTE.indexOf(FIN)) +
-        '\nthis.atenderMcn2 = atenderMcn2; this.mcn2Compacto = mcn2Compacto; this.mcn2Expediente = mcn2Expediente; this.MCN2_RUTAS = MCN2_RUTAS;' +
+    // «continuar» se firma con las mismas funciones que los pases de las cuotas;
+    // el logotipo se revisa con las de las miniaturas de MARCia.
+    const tomar = (inicio, fin) => { const i = FUENTE.indexOf(inicio); return FUENTE.slice(i, FUENTE.indexOf(fin, i) + fin.length); };
+    const firmas = ['function b64url(', 'async function firmar(', 'function jsonSimple(', 'function formatoDeImagen(', 'function tipoDeMiniatura(']
+        .map(inicio => tomar(inicio, '\n}\n')).concat([tomar('const IMAGEN_FORMATOS = [', '\n];\n'), tomar('const MINIATURA_MAX_BYTES', ';\n')]).join('\n');
+    vm.runInContext(firmas + '\n' + FUENTE.slice(FUENTE.indexOf(INICIO), FUENTE.indexOf(FIN)) +
+        '\nthis.atenderMcn2 = atenderMcn2; this.atenderMcn2Logo = atenderMcn2Logo; this.mcn2Compacto = mcn2Compacto; this.mcn2Expediente = mcn2Expediente; this.MCN2_RUTAS = MCN2_RUTAS;' +
         ' this.olvidarPermiso = () => { mcn2Permiso = null; };', W);
     return W;
 }
@@ -161,8 +166,13 @@ const AHORA = Date.parse('2026-12-12T12:00:00Z');
         igual('compacto: clave, registro, clases, estatus, fechas y titular actual', r, {
             t: 1, a: 1900, e: 22700, registro: 46460, clases: '2 5 29 30 31 32 46', denominacion: 'BIMBO', estatus: 'En trámite',
             vigencia: '2033-09-22', presentacion: null, registroFecha: '1944-01-15', tipoSolicitud: 'REGISTRO DE MARCA', tipoMarca: 'MIXTA',
-            titulares: ['GRUPO BIMBO, S.A.B. DE C.V.'], puntaje: 100
+            titulares: ['GRUPO BIMBO, S.A.B. DE C.V.'], puntaje: 100, imagen: null
         });
+        const conLogo = resultado(7, 'LOGO', {});
+        conLogo.SignoDistintivo.Imagen = 'https://d2x7leg1if9j7v.cloudfront.net/MXS/tmimages-sub96/M19857/thumb.png';
+        igual('la miniatura del logotipo, si viene del CDN del IMPI', W.mcn2Compacto(conLogo).imagen, conLogo.SignoDistintivo.Imagen);
+        conLogo.SignoDistintivo.Imagen = 'javascript:alert(1)';
+        igual('otra dirección de imagen: no se pasa', W.mcn2Compacto(conLogo).imagen, null);
         const sinTitular = W.mcn2Compacto(resultado(5, 'X', { interesados: [{ NombreInteresado: 'ALGUIEN', RelacionDescripcion: 'TITULAR ANTERIOR' }] }));
         igual('si no hay titular actual, el primer interesado', sinTitular.titulares, ['ALGUIEN']);
         igual('registro -1 o null: sin registro', [W.mcn2Compacto(resultado(5, 'X', { g: { Registro: -1 } })).registro, W.mcn2Compacto(resultado(5, 'X')).registro], [null, null]);
@@ -224,14 +234,115 @@ const AHORA = Date.parse('2026-12-12T12:00:00Z');
         }); } });
         const r = await W.atenderMcn2('/marcanet2/expediente', { t: 1, a: 1985, e: 3572276 }, c, AHORA);
         igual('pide el expediente con los nombres del IMPI', pedido, { Type: 1, Year: 1985, Expediente: 3572276 });
-        igual('devuelve lo que ampara por clase, el registro y las fechas', r.datos.expediente, {
+        const ficha = r.datos.expediente;
+        igual('devuelve lo que ampara por clase, el registro y las fechas', {
+            t: ficha.t, a: ficha.a, e: ficha.e, registro: ficha.registro, denominacion: ficha.denominacion, vigencia: ficha.vigencia,
+            presentacion: ficha.presentacion, registroFecha: ficha.registroFecha, tipoSolicitud: ficha.tipoSolicitud,
+            titulares: ficha.titulares, productos: ficha.productos, baja: ficha.baja
+        }, {
             t: 1, a: 1985, e: 3572276, registro: 3075802, denominacion: 'BIMBO PROTEIN +', vigencia: '2036-07-15', presentacion: '2026-03-10',
             registroFecha: '2026-07-15', tipoSolicitud: 'REGISTRO DE MARCA', titulares: ['GRUPO BIMBO, S.A.B. DE C.V.'],
             productos: [{ clase: 30, texto: 'PAN, PASTELES' }], baja: false
         });
         const texto = JSON.stringify(r.datos);
         verificar('sin correos, teléfonos, domicilios ni apoderados', !/alguien@|555|REFORMA|APODERADO/.test(texto), texto);
+        const completa = await W.atenderMcn2('/marcanet2/expediente', { t: 1, a: 1985, e: 3572276 }, impi({ 'api/Expediente': () => ok({
+            TipoSolicitud: 1, AnoSolicitud: 1985, ExpedienteNumero: 3572276, NumRegistro: -1, TipoComposicionDescripcion: 'MIXTA',
+            OrigenDescripcion: 'MARCA EN LÍNEA', FechaPrimerUso: '2020-01-02T00:00:00', FechaOposicion: '2026-03-18T00:00:00', TextoClases: '30',
+            LeyendasFiguras: 'SIN LEYENDAS', Traduccion: 'BREAD', DescripcionMarca: 'UN OSO',
+            CodigoViena: [{ Codigo: '3.1.8', Descripcion: 'OSOS' }, { Codigo: '', Descripcion: 'VACÍO' }],
+            Titulares: [{ Nombre: 'GRUPO BIMBO', Nacionalidad: 'MX' }],
+            Licenciatarios: [{ Nombre: 'LICENCIATARIA', Email: 'x@y.com' }], TitularesAnteriores: [{ Nombre: 'ANTERIOR' }],
+            ProductosServicios: []
+        }) }), AHORA);
+        const f2 = completa.datos.expediente;
+        igual('la ficha completa: tipo de marca, origen, fechas, Viena y personas sin contacto', [f2.registro, f2.tipoMarca, f2.origen, f2.primerUso,
+            f2.oposicion, f2.clases, f2.leyendas, f2.traduccion, f2.descripcion, f2.viena, f2.licenciatarios, f2.titularesAnteriores, f2.nacionalidad],
+            [null, 'MIXTA', 'MARCA EN LÍNEA', '2020-01-02', '2026-03-18', '30', 'SIN LEYENDAS', 'BREAD', 'UN OSO',
+                [{ codigo: '3.1.8', descripcion: 'OSOS' }], ['LICENCIATARIA'], ['ANTERIOR'], 'MX']);
+        verificar('sin el correo del licenciatario', JSON.stringify(f2).indexOf('x@y.com') < 0);
         igual('sin expediente válido: 400', (await W.atenderMcn2('/marcanet2/expediente', { t: 1, a: 1985 }, c, AHORA)).status, 400);
+    }
+
+    console.log('\nBúsqueda por campos, una página a la vez');
+    {
+        const W = cargar();
+        const pedidos = [];
+        const c = impi({ 'api/search/simple': (cuerpo) => {
+            pedidos.push(cuerpo);
+            return ok({ TotalRecords: 120, TotalPages: 3, HasNextPage: cuerpo.NumeroPagina < 3, Results: [resultado(100 + cuerpo.NumeroPagina, 'BIMBO ' + cuerpo.NumeroPagina)] });
+        } });
+        const r = await W.atenderMcn2('/marcanet2/simple', { texto: 'Bimbo', titular: 'Grupo Bimbo', registro: '3,075,802', expediente: 'x', clases: ['30', '30', '99'], pagina: 1, porPagina: 40 }, c, AHORA, 'secreto');
+        const grupos = pedidos[0].SearchGroup.SubGroups.map(g => g.Conditions.map(x => x.Field + '=' + x.Value).join('|'));
+        igual('un grupo por campo (todos se cumplen) y uno con las clases; expediente inválido fuera', grupos,
+            ['NOM_DENOMINACION=Bimbo', 'NOMBRE_TITULAR=Grupo Bimbo', 'REGISTRO=3075802', 'COD_CLASE=30']);
+        igual('la página y su tamaño', [pedidos[0].NumeroPagina, pedidos[0].LargoPagina, pedidos[0].SearchGroup.GroupOperator], [1, 40, 0]);
+        igual('responde total, páginas, si hay más y los resultados', [r.status, r.datos.total, r.datos.pagina, r.datos.paginas, r.datos.hayMas, r.datos.results.length, r.datos.results[0].denominacion],
+            [200, 120, 1, 3, true, 1, 'BIMBO 1']);
+        verificar('y un «continuar» firmado', typeof r.datos.continuar === 'string' && r.datos.continuar.split('.').length === 2, r.datos.continuar);
+
+        const p3 = await W.atenderMcn2('/marcanet2/pagina', { continuar: r.datos.continuar, pagina: 3 }, c, AHORA + 60000, 'secreto');
+        igual('«continuar» pide otra página de la misma búsqueda', [p3.status, p3.datos.pagina, p3.datos.hayMas, p3.datos.results[0].denominacion, JSON.stringify(pedidos[1].SearchGroup), pedidos[1].LargoPagina],
+            [200, 3, false, 'BIMBO 3', JSON.stringify(pedidos[0].SearchGroup), 40]);
+        await W.atenderMcn2('/marcanet2/pagina', { continuar: r.datos.continuar, pagina: 2, porPagina: 100 }, c, AHORA, 'secreto');
+        igual('para exportar, la página puede ser de 100 (lo buscado no cambia)', [pedidos[2].LargoPagina, pedidos[2].NumeroPagina, JSON.stringify(pedidos[2].SearchGroup)], [100, 2, JSON.stringify(pedidos[0].SearchGroup)]);
+        const [datos, firma] = r.datos.continuar.split('.');
+        const cambiado = Buffer.from(JSON.stringify({ q: { tipo: 'simple', texto: 'otra', porPagina: 100, clases: [] }, e: AHORA + 1e7 })).toString('base64').replace(/=+$/, '');
+        igual('no se puede cambiar lo que se busca', (await W.atenderMcn2('/marcanet2/pagina', { continuar: cambiado + '.' + firma, pagina: 2 }, c, AHORA, 'secreto')).status, 400);
+        igual('ni con otra firma', (await W.atenderMcn2('/marcanet2/pagina', { continuar: datos + '.' + firma.slice(1), pagina: 2 }, c, AHORA, 'secreto')).status, 400);
+        const vencida = await W.atenderMcn2('/marcanet2/pagina', { continuar: r.datos.continuar, pagina: 2 }, c, AHORA + 3 * 60 * 60 * 1000, 'secreto');
+        igual('a las 3 horas venció: 400 «vuelve a buscar»', [vencida.status, vencida.datos.vencida], [400, true]);
+        igual('sin nada que buscar: 400', (await W.atenderMcn2('/marcanet2/simple', { texto: 'a', pagina: 1 }, c, AHORA)).status, 400);
+        igual('sin «pagina» sigue igual (el verificador del sitio)', (await W.atenderMcn2('/marcanet2/simple', { texto: 'Bimbo' }, c, AHORA)).datos.continuar, undefined);
+        igual('el número de expediente se busca exacto', (await W.atenderMcn2('/marcanet2/simple', { expediente: ' 3572276 ', pagina: 1 }, c, AHORA)).status, 200);
+        igual('…y va solo', pedidos[pedidos.length - 1].SearchGroup.SubGroups.map(g => g.Conditions[0].Field + '=' + g.Conditions[0].Value), ['EXPEDIENTE=3572276']);
+        await W.atenderMcn2('/marcanet2/simple', { apoderado: 'García', producto: 'pan', viena: '25.1.15', estatus: '2', tipoSolicitud: 16,
+            fecha: { campo: 'presentacion', desde: '2015-01-01', hasta: '2020-12-31' }, pagina: 1 }, c, AHORA);
+        igual('apoderado, productos, Viena, estatus, tipo de solicitud y fechas «entre»', pedidos[pedidos.length - 1].SearchGroup.SubGroups.map(g => g.Conditions[0].Field + g.Conditions[0].Operator + g.Conditions[0].Value),
+            ['NOMBRE_APODERADO0García', 'PRODUCTO0pan', 'COD_VIENA025.1.15', 'FT_ESTATUS_SOLICITUD02', 'TIPO_SOLICITUD016', 'FECHA_PRESENTACION32015-01-01|2020-12-31']);
+        await W.atenderMcn2('/marcanet2/simple', { texto: 'Luna', estatus: 'Concedido', fecha: { campo: 'registro', hasta: '2020-12-31' }, pagina: 1 }, c, AHORA);
+        igual('una sola fecha: «hasta» con <=; un estatus que no es de Marcanet 2.0 se ignora', pedidos[pedidos.length - 1].SearchGroup.SubGroups.map(g => g.Conditions[0].Field + g.Conditions[0].Operator + g.Conditions[0].Value),
+            ['NOM_DENOMINACION0Luna', 'FECHA_REGISTRO52020-12-31']);
+        igual('solo fechas o estatus no bastan: 400', (await W.atenderMcn2('/marcanet2/simple', { estatus: '1', fecha: { campo: 'vigencia', desde: '2026-01-01' }, pagina: 1 }, c, AHORA)).status, 400);
+    }
+
+    console.log('\nUn número exacto (cartera y vigilancia)');
+    {
+        const W = cargar();
+        const pedidos = [];
+        const c = impi({ 'api/search/simple': (cuerpo) => { pedidos.push(cuerpo); return ok({ TotalRecords: 1, Results: [resultado(1204050, 'LUNFARDO', { g: { Registro: 1261657 } })] }); } });
+        const r = await W.atenderMcn2('/marcanet2/numero', { expediente: '1,204,050', texto: 'no cuenta', titular: 'tampoco' }, c, AHORA);
+        igual('busca solo el número, de 10 en 10, sin «continuar»', [r.status, pedidos[0].SearchGroup.SubGroups.length, pedidos[0].SearchGroup.SubGroups[0].Conditions[0].Field,
+            pedidos[0].SearchGroup.SubGroups[0].Conditions[0].Value, pedidos[0].LargoPagina, r.datos.continuar, r.datos.results[0].registro],
+            [200, 1, 'EXPEDIENTE', '1204050', 10, undefined, 1261657]);
+        await W.atenderMcn2('/marcanet2/numero', { registro: '1261657' }, c, AHORA);
+        igual('o el registro', pedidos[1].SearchGroup.SubGroups.map(g => g.Conditions[0].Field), ['REGISTRO']);
+        igual('sin número: 400', (await W.atenderMcn2('/marcanet2/numero', { expediente: 'RM2011' }, c, AHORA)).status, 400);
+    }
+
+    console.log('\nBúsqueda por logotipo (figurativa)');
+    {
+        const W = cargar();
+        const pedidos = [];
+        const c = impi({ 'api/search/figurative': (cuerpo) => {
+            pedidos.push(cuerpo);
+            const r1 = resultado(500 + cuerpo.page, 'LOGO ' + cuerpo.page, { puntaje: 0.21 });
+            r1.SignoDistintivo.Imagen = 'https://d2x7leg1if9j7v.cloudfront.net/MXS/tmimages-sub96/M1985500/thumb.png';
+            const sinNombre = resultado(900, '', { puntaje: 0.2 });
+            sinNombre.SignoDistintivo.Imagen = 'https://d2x7leg1if9j7v.cloudfront.net/MXS/tmimages-sub96/M1985900/thumb.png';
+            sinNombre.SignoDistintivo.Denominacion = null;
+            return ok({ SearchId: 11765, TotalRecords: 7568, TotalPages: 379, HasNextPage: true, Results: [r1, sinNombre] });
+        } });
+        const r = await W.atenderMcn2('/marcanet2/figurativa', { imagen: 'data:image/png;base64,iVBORw0KGgo=', clases: ['43', '35'], porPagina: 20 }, c, AHORA, 'secreto');
+        igual('manda la imagen sin el prefijo, las clases y el tamaño de página', [pedidos[0].file, pedidos[0].classes, pedidos[0].results_per_page, pedidos[0].page, pedidos[0].search_id, pedidos[0].datasets],
+            ['iVBORw0KGgo=', '43,35', 20, 1, null, 'MXS']);
+        igual('responde los logotipos con su miniatura y su parecido, también los que no tienen nombre', [r.status, r.datos.total, r.datos.results.length, r.datos.results[0].puntaje, !!r.datos.results[1].imagen],
+            [200, 7568, 2, 0.21, true]);
+        const p2 = await W.atenderMcn2('/marcanet2/pagina', { continuar: r.datos.continuar, pagina: 2 }, c, AHORA, 'secreto');
+        igual('la página 2 va con el id de la búsqueda y sin la imagen', [p2.status, pedidos[1].file, pedidos[1].search_id, pedidos[1].page, pedidos[1].classes], [200, null, 11765, 2, '43,35']);
+        igual('sin imagen: 400', (await W.atenderMcn2('/marcanet2/figurativa', {}, c, AHORA)).status, 400);
+        igual('lo que no es base64: 400', (await W.atenderMcn2('/marcanet2/figurativa', { imagen: '<svg onload=x>' }, c, AHORA)).status, 400);
+        igual('más de 2 MB: 400', (await W.atenderMcn2('/marcanet2/figurativa', { imagen: 'A'.repeat(3000004) }, c, AHORA)).status, 400);
     }
 
     console.log('\nCuando el IMPI falla');
@@ -244,7 +355,24 @@ const AHORA = Date.parse('2026-12-12T12:00:00Z');
         const red = await W.atenderMcn2('/marcanet2/simple', { texto: 'Luna' }, async () => { throw new Error('sin red'); }, AHORA);
         igual('sin red: 502', red.status, 502);
         igual('ruta desconocida: 404', (await W.atenderMcn2('/marcanet2/otra', {}, impi({}), AHORA)).status, 404);
-        igual('las cuatro rutas', W.MCN2_RUTAS, ['/marcanet2/fonetica', '/marcanet2/simple', '/marcanet2/detalles', '/marcanet2/expediente']);
+        igual('las siete rutas', W.MCN2_RUTAS, ['/marcanet2/fonetica', '/marcanet2/simple', '/marcanet2/figurativa', '/marcanet2/pagina', '/marcanet2/numero', '/marcanet2/detalles', '/marcanet2/expediente']);
+    }
+
+    console.log('\nEl logotipo de un expediente (GET /marcanet2/logo/…, para el PDF)');
+    {
+        const W = cargar();
+        const PNG = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
+        let pedida = '';
+        const servir = (bytes, tipo, status) => async (u) => { pedida = u; return new Response(bytes, { status: status || 200, headers: { 'Content-Type': tipo || 'image/png' } }); };
+        const r = await W.atenderMcn2Logo('1-1985-3572276', servir(PNG));
+        igual('pide api/Logo con tipo, año y número', pedida, 'https://marcanet2.impi.gob.mx/ApiBusquedaMarcas/api/Logo?Type=1&Year=1985&Number=3572276');
+        igual('y devuelve la imagen como imagen, con caché de un día', [r.status, r.headers.get('Content-Type'), r.headers.get('Cache-Control'), (await r.arrayBuffer()).byteLength],
+            [200, 'image/png', 'public, max-age=86400', PNG.length]);
+        igual('una clave mal formada no llega al IMPI: 400', (await W.atenderMcn2Logo('1-85-x', servir(PNG))).status, 400);
+        igual('si no es imagen (una página de error), 502', (await W.atenderMcn2Logo('1-1985-1', servir(new TextEncoder().encode('<html>error</html>'), 'text/html'))).status, 502);
+        igual('si el IMPI no la tiene: 404', (await W.atenderMcn2Logo('1-1985-1', servir(new Uint8Array([]), 'text/plain', 404))).status, 404);
+        igual('sin red: 502', (await W.atenderMcn2Logo('1-1985-1', async () => { throw new Error('sin red'); })).status, 502);
+        verificar('el router la atiende solo por GET', /path\.startsWith\('\/marcanet2\/logo\/'\)[\s\S]{0,120}request\.method === 'GET'/.test(FUENTE));
     }
 
     console.log('\n' + pasadas + ' pasadas, ' + fallos.length + ' fallidas');
