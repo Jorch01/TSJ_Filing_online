@@ -551,6 +551,8 @@ const PREGUNTAS_ESTRADOS = [
         'Necesitas el juzgado y el número de expediente (por ejemplo 1234/2026) o el nombre de una de las partes. En TSJ Filing Online eliges el juzgado de la lista, escribes el número y se abre la consulta en el portal oficial del TSJ.'],
     ['¿Puedo revisar varios expedientes a la vez?',
         'Sí. Guarda tus expedientes y usa la selección masiva: se abren los estrados de todos los que marques, uno tras otro, para revisarlos de corrido.'],
+    ['¿Cómo consulto un expediente de un juzgado familiar?',
+        'Escribe "familiar" en la lista y elige el juzgado: los hay en Cancún, Playa del Carmen, Cozumel, Tulum, Chetumal, Felipe Carrillo Puerto, Isla Mujeres y Bacalar. Después escribe el número con su año, o el nombre de una de las partes, y se abre la consulta en el portal oficial del TSJ.'],
     ['¿Incluye las salas de segunda instancia?',
         'Sí, las salas civiles, mercantiles, familiares y penales del Tribunal, con su buscador de segunda instancia.'],
     ['¿Y las causas penales?',
@@ -587,7 +589,7 @@ function paginaEstrados(cat) {
                     <li><strong>Escribe el número o el nombre.</strong> El número va con su año, como 1234/2026.</li>
                     <li><strong>Revisa el acuerdo.</strong> Se abre la consulta en el portal oficial del TSJ. Con "Buscar y Guardar" el expediente queda en tu lista para la próxima vez.</li>
                 </ol>
-                <p>¿Encontraste un acuerdo y necesitas un abogado? Conoce a los <a href="${DESPACHO}landing-abogados-cancun.html" rel="noopener">abogados de Empírica Legal Lab en Cancún</a>.</p>
+                <p>¿Encontraste un acuerdo y necesitas un abogado? Conoce a los <a href="${DESPACHO}landing-abogados-cancun.html" rel="noopener">abogados de Empírica Legal Lab en Cancún</a>. Si es de divorcio, custodia, convivencias o pensión, sus <a href="${DESPACHO}landing-abogado-familiar-cancun.html" rel="noopener" data-medir-origen="estrados_familiar">abogados familiares</a> explican los plazos y qué hacer si te llegó una demanda.</p>
             </div>
         </section>
 
