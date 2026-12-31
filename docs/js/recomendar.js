@@ -25,8 +25,8 @@
             ruta: ''
         },
         calculadora: {
-            titulo: 'Calculadora de finiquito y liquidación 2026',
-            texto: 'Mira esta calculadora de finiquito y liquidación 2026 (LFT): cada concepto con su fórmula y su artículo, e ISR estimado.',
+            titulo: 'Calculadora de finiquito y liquidación (LFT)',
+            texto: 'Mira esta calculadora de finiquito y liquidación (LFT), con el salario mínimo vigente: cada concepto con su fórmula y su artículo, e ISR estimado.',
             ruta: 'calculadora-finiquito-liquidacion/'
         }
     };

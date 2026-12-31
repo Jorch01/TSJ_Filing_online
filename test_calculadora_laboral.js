@@ -165,9 +165,13 @@ cerca('SDI capturado a mano manda sobre el calculado',
     concepto(C.calcular({ ...base, sdiManual: 700 }), 'tresMeses'), 90 * 700);
 
 // ---------- ISR ----------
-// Tarifa 2026: comprobaciones contra renglones publicados.
-cerca('tarifa ISR: primer renglón', C.isrTarifaMensual(844.59, C.PARAMETROS.tarifaMensualISR), 844.58 * 0.0192);
-cerca('tarifa ISR: $15,000 al mes', C.isrTarifaMensual(15000, C.PARAMETROS.tarifaMensualISR),
+// Tarifa mensual: comprobaciones contra renglones publicados. El Anexo 8 de la
+// RMF 2027 (DOF 29-12-2026) repitió la de 2026.
+const tarifa2026 = C.vigenteEn(C.PARAMETROS.tarifaMensualISR, C.fecha('2026-09-26')).renglones;
+igual('tarifa ISR: la de 2027 es la de 2026',
+    C.vigenteEn(C.PARAMETROS.tarifaMensualISR, C.fecha('2027-01-02')).renglones, tarifa2026);
+cerca('tarifa ISR: primer renglón', C.isrTarifaMensual(844.59, tarifa2026), 844.58 * 0.0192);
+cerca('tarifa ISR: $15,000 al mes', C.isrTarifaMensual(15000, tarifa2026),
     1339.14 + (15000 - 14644.65) * 0.1792);
 const conIsr = C.calcular({ ...base, calcularISR: true });
 const i = conIsr.isr;
@@ -177,7 +181,7 @@ cerca('ISR: prima vacacional exenta hasta 15 UMA', i.exentoPrimaVacacional, Math
 igual('ISR: 6 años y 8 meses cuentan como 7 para la exención', i.aniosExencion, 7);
 const separacion = concepto(conIsr, 'tresMeses') + concepto(conIsr, 'primaAntiguedad');
 cerca('ISR: separación exenta hasta 90 UMA por año', i.exentoSeparacion, Math.min(separacion, 90 * uma * 7));
-const tarifa = (x) => C.isrTarifaMensual(x, C.PARAMETROS.tarifaMensualISR);
+const tarifa = (x) => C.isrTarifaMensual(x, tarifa2026);
 const tasa = tarifa(15000) / 15000;
 const gravSep = separacion - Math.min(separacion, 90 * uma * 7);
 cerca('ISR: separación gravada a la tasa efectiva del último sueldo', i.isrSeparacion,
@@ -245,6 +249,46 @@ verificar('resumen: el salario mínimo con su zona', /salario mínimo \$440\.87 
 // La exención de ISR de las indemnizaciones sigue en UMA (como la aplica el SAT).
 cerca('ISR: la frontera no cambia la exención de la separación (va en UMA)',
     C.calcular({ ...base, calcularISR: true, zona: 'frontera' }).isr.exentoSeparacion, i.exentoSeparacion);
+
+// ---------- Parámetros según la fecha de terminación ----------
+// Salario mínimo: $315.04 y $440.87 en 2026; $348.12 y $462.91 desde el 1 de
+// enero de 2027 (CONASAMI, DOF 21-12-2026). UMA: $117.31 desde el 1 de febrero
+// de 2026. $60,000 al mes rebasan el tope, así que la prima sale del mínimo.
+const topado = (fechaBaja, extra) => C.calcular({ ...base, salario: 60000, calcularISR: true, fechaBaja, ...extra });
+const dic31 = topado('2026-12-31'), ene1 = topado('2027-01-01'), ene2 = topado('2027-01-02');
+igual('baja del 31-dic-2026: salario mínimo de 2026', [dic31.datos.salarioMinimo, dic31.datos.topeSalarioMinimo], [315.04, 630.08]);
+igual('baja del 1-ene-2027: ya con el de 2027', ene1.datos.salarioMinimo, 348.12);
+igual('baja del 2-ene-2027: salario mínimo de 2027', [ene2.datos.salarioMinimo, ene2.datos.topeSalarioMinimo], [348.12, 696.24]);
+igual('baja del 2-ene-2027 en la frontera norte', topado('2027-01-02', { zona: 'frontera' }).datos.salarioMinimo, 462.91);
+// Del 15-ene al 31-dic de 2026 van 351 días; al 2-ene de 2027, 353.
+cerca('prima de antigüedad con el tope de 2026', concepto(dic31, 'primaAntiguedad'), 12 * (6 + 351 / 365) * 630.08);
+cerca('prima de antigüedad con el tope de 2027', concepto(ene2, 'primaAntiguedad'), 12 * (6 + 353 / 365) * 696.24);
+igual('la UMA no cambia en enero', [dic31.datos.uma, ene2.datos.uma], [117.31, 117.31]);
+igual('cada baja dice de qué anexo sale su tarifa', [dic31.datos.fuenteTarifa, ene2.datos.fuenteTarifa], ['Anexo 8 RMF 2026', 'Anexo 8 RMF 2027']);
+igual('con los parámetros del día no hay nada que avisar', [dic31.avisos, ene2.avisos], [[], []]);
+verificar('resumen: dice a qué fecha son los parámetros',
+    /Parámetros vigentes el 2 de enero de 2027: salario mínimo \$348\.12 \(zona general\), UMA \$117\.31/.test(C.resumen(ene2)), C.resumen(ene2).split('\n').pop());
+
+// Al año de entrar en vigor el último valor, si nadie agregó el siguiente, el
+// cálculo lo avisa en vez de usar el viejo en silencio.
+const unAnioDespues = (lista) => { const d = lista[lista.length - 1].desde; return (Number(d.slice(0, 4)) + 1) + d.slice(4); };
+const sinUMA = topado(unAnioDespues(C.PARAMETROS.uma), { salarioMinimo: 400 });
+verificar('UMA sin actualizar: lo avisa', sinUMA.avisos.some(a => /aún no tiene la UMA vigente/.test(a)), JSON.stringify(sinUMA.avisos));
+verificar('UMA sin actualizar: con la capturada, o sin ISR, no avisa',
+    !topado(unAnioDespues(C.PARAMETROS.uma), { salarioMinimo: 400, uma: 122 }).avisos.length &&
+    !topado(unAnioDespues(C.PARAMETROS.uma), { salarioMinimo: 400, calcularISR: false }).avisos.length);
+const sinSM = topado(unAnioDespues(C.PARAMETROS.salarioMinimo), { uma: 122 });
+verificar('salario mínimo sin actualizar: lo avisa', sinSM.avisos.some(a => /aún no tiene el salario mínimo vigente/.test(a)), JSON.stringify(sinSM.avisos));
+verificar('salario mínimo sin actualizar: en una renuncia sin prima no se usa, así que no avisa',
+    !C.calcular({ ...base, supuesto: 'renuncia', fechaBaja: unAnioDespues(C.PARAMETROS.salarioMinimo) })
+        .avisos.some(a => /salario mínimo vigente/.test(a)));
+verificar('baja anterior a la tabla: avisa qué salario mínimo usó',
+    C.calcular({ ...base, fechaBaja: '2025-06-30' }).avisos.some(a => /anterior al 1 de enero de 2026.*\$315\.04/.test(a)));
+
+// La nota al pie del formulario dice los montos que usa el motor.
+const nota = /<p class="lab-aviso-legal">([\s\S]*?)<\/p>/.exec(require('fs').readFileSync(path.join(__dirname, 'docs', 'index.html'), 'utf8'))[1];
+const enLaNota = [...C.PARAMETROS.salarioMinimo.slice(-2).flatMap(p => [p.general, p.frontera]), C.PARAMETROS.uma[C.PARAMETROS.uma.length - 1].diaria];
+igual('nota al pie: trae los últimos montos del motor', enLaNota.filter(m => !nota.includes('$' + m.toFixed(2))), []);
 
 // ---------- Validación ----------
 verificar('valida: sin fechas no calcula', !C.calcular({ supuesto: 'renuncia', salario: 1000 }).ok);
