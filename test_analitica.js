@@ -103,6 +103,37 @@ verificar('el ID de GA4 está configurado', /const GA_ID = 'G-[A-Z0-9]{6,}';/.te
     verificar('desactivada por el usuario: ni carga ni envía', d.scripts.length === 0 && !d.w.dataLayer);
 }
 
+// Los enlaces al despacho: se mide el clic, nunca lo que dice el enlace.
+{
+    const { w } = entorno({ id: 'G-PRUEBA' });
+    const alCargar = [], alHacerClic = [];
+    // Se carga otra vez con los oyentes a la vista, como en una página pública.
+    w.addEventListener = (tipo, f) => { if (tipo === 'load') alCargar.push(f); };
+    w.document.addEventListener = (tipo, f) => { if (tipo === 'click') alHacerClic.push(f); };
+    w.setTimeout = f => f();
+    w.URL = URL;
+    w.location = { hostname: 'tsjia.empirica.mx', protocol: 'https:', pathname: '/calculadora-finiquito-liquidacion/', href: 'https://tsjia.empirica.mx/calculadora-finiquito-liquidacion/' };
+    vm.runInContext(fuenteSinId, w);
+    alCargar.forEach(f => f());
+    const clic = (href, dataset = {}) => {
+        const antes = w.dataLayer.length;
+        const a = { href, dataset };
+        alHacerClic.forEach(f => f({ target: { closest: sel => (sel === 'a[href]' ? a : null) } }));
+        return [...w.dataLayer].slice(antes).filter(x => x[0] === 'event').map(x => [x[1], JSON.parse(JSON.stringify(x[2]))]);
+    };
+    const contacto = clic('https://wa.me/529982570828?text=' + encodeURIComponent('Hola, soy Juan Pérez, me deben 45000 del 1234/2026'), { medirOrigen: 'calculadora_laboral' });
+    verificar('despacho: un clic a su WhatsApp cuenta como un contacto, con la página y el origen',
+        JSON.stringify(contacto) === JSON.stringify([['contacto_despacho', { pagina: '/calculadora-finiquito-liquidacion/', origen: 'calculadora_laboral' }]]), JSON.stringify(contacto));
+    verificar('despacho: el texto del mensaje no sale', !/Juan|45000|1234/.test(JSON.stringify(contacto)));
+    const visita = clic('https://empirica.mx/landing-abogado-laboral-cancun.html');
+    verificar('despacho: un clic a empirica.mx cuenta como una visita',
+        JSON.stringify(visita) === JSON.stringify([['visita_despacho', { pagina: '/calculadora-finiquito-liquidacion/', origen: 'sitio' }]]), JSON.stringify(visita));
+    verificar('despacho: el WhatsApp de los planes Premium no cuenta como contacto del despacho', clic('https://wa.me/529981399930?text=Hola').length === 0);
+    verificar('despacho: recomendar la app por WhatsApp tampoco', clic('https://wa.me/?text=Hola').length === 0);
+    verificar('despacho: los enlaces propios y los de otros sitios no cuentan',
+        clic('https://tsjia.empirica.mx/docs/').length === 0 && clic('https://empirica.mx.ejemplo.com/').length === 0);
+}
+
 // Todas las llamadas a medir() del código usan claves de la lista blanca.
 const permitidas = Object.keys(eval('(' + /const PERMITIDOS = (\{[\s\S]*?\});/.exec(fuente)[1] + ')'));
 for (const f of fs.readdirSync(JS)) {

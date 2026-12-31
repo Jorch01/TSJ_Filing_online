@@ -132,6 +132,18 @@
         }, 1500);
     }
 
+    // El WhatsApp de Empírica Legal Lab (el de los planes Premium es otro).
+    const WHATSAPP_DESPACHO = '529982570828';
+
+    /** A dónde lleva un enlace: al WhatsApp del despacho, a su sitio o a otra parte (null). */
+    function eventoDespacho(href) {
+        let destino;
+        try { destino = new URL(href, location.href); } catch (e) { return null; }
+        if (/^(www\.)?empirica\.mx$/.test(destino.hostname)) return 'visita_despacho';
+        if (destino.hostname === 'wa.me' && destino.pathname === '/' + WHATSAPP_DESPACHO) return 'contacto_despacho';
+        return null;
+    }
+
     const calculosMedidos = new Set();
 
     function instrumentarApp() {
@@ -176,6 +188,18 @@
             if (el.dataset.medirOrigen) params.origen = el.dataset.medirOrigen;
             if (el.dataset.medirCantidad) params.cantidad = el.dataset.medirCantidad;
             medir(el.dataset.medir, params);
+        }, true);
+        // De la app o de las páginas públicas hacia el despacho: un clic a su
+        // WhatsApp es un contacto y uno a empirica.mx, una visita. Solo se manda
+        // la página y de dónde salió: el texto del mensaje no se lee.
+        document.addEventListener('click', (e) => {
+            const a = e.target.closest && e.target.closest('a[href]');
+            const evento = a && eventoDespacho(a.href);
+            if (!evento) return;
+            medir(evento, {
+                pagina: location.pathname.slice(0, 60),
+                origen: a.dataset.medirOrigen || (enApp ? 'app' : 'sitio')
+            });
         }, true);
         // La calculadora (en la app y en su página pública): un evento por tipo
         // de cálculo y visita, cuando ya hay un resultado.
