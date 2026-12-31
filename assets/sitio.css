@@ -79,6 +79,9 @@ body.sitio { background: var(--bg-primary); }
 .sitio h2 { font-size: clamp(1.35rem, 3vw, 1.8rem); margin-bottom: 0.5rem; letter-spacing: -0.02em; }
 .sitio-sub { color: var(--text-secondary); margin-bottom: 2rem; }
 .sitio-seccion h2 + .sitio-pasos, .sitio-seccion h2 + .sitio-faq { margin-top: 1.25rem; }
+/* Párrafos seguidos, o un título tras un párrafo: sin esto quedan pegados. */
+.sitio-seccion .sitio-ancho > p + p { margin-top: 0.75rem; }
+.sitio-seccion .sitio-ancho > p + h2 { margin-top: 2rem; }
 
 .sitio-funciones { display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 1rem; }
 .sitio-funcion {

@@ -77,6 +77,29 @@ const faltan = idsApp.filter(i => !calc.includes(`id="${i}"`));
 verificar('calculadora pública: trae todos los campos de la de la app', faltan.length === 0, faltan.join(', '));
 verificar('calculadora pública: carga el motor', calc.includes('src="/docs/js/calculadora-laboral.js"'));
 
+// El año del título y los montos salen del motor.
+const PARAMETROS_LABORALES = require('./docs/js/calculadora-laboral.js').PARAMETROS;
+const ultimoMinimo = PARAMETROS_LABORALES.salarioMinimo[PARAMETROS_LABORALES.salarioMinimo.length - 1];
+const anioMinimo = ultimoMinimo.desde.slice(0, 4);
+verificar('calculadora pública: el título y el h1 llevan el año del último salario mínimo',
+    new RegExp(`<title>[^<]*${anioMinimo}`).test(calc) && new RegExp(`<h1>[^<]*${anioMinimo}</h1>`).test(calc));
+verificar('calculadora pública: dice el salario mínimo vigente en las dos zonas',
+    [ultimoMinimo.general, ultimoMinimo.frontera].every(m => calc.includes('$' + m.toFixed(2))));
+
+// Los enlaces al despacho van directo, sin la redirección de www, y cada
+// herramienta lleva a su servicio.
+for (const ruta of paginas) {
+    verificar(`${ruta}: enlaza al despacho sin www`, generado[ruta].includes('href="https://empirica.mx/"') && !generado[ruta].includes('//www.empirica.mx'));
+}
+verificar('app: enlaza al despacho sin www', app.includes('href="https://empirica.mx/"') && !app.includes('//www.empirica.mx'));
+for (const [ruta, servicio] of [
+    ['calculadora-finiquito-liquidacion', 'landing-abogados-cancun'],
+    ['estrados-tsj-quintana-roo', 'landing-abogados-cancun'],
+    ['sesiones-tribunales-colegiados-quintana-roo', 'landing-amparo-cancun'],
+    ['estudio-viabilidad-marca-impi', 'landing-registro-marcas-mexico'],
+    ['calculadora-declaracion-uso-renovacion-marca', 'landing-registro-marcas-mexico']
+]) verificar(`${ruta}: lleva a su servicio del despacho`, generado[`${ruta}/index.html`].includes(`href="https://empirica.mx/${servicio}.html"`));
+
 // La calculadora de plazos de marca usa el motor de la cartera de la app.
 const plazos = generado['calculadora-declaracion-uso-renovacion-marca/index.html'];
 verificar('plazos de marca: carga el motor de la cartera y su calculadora',

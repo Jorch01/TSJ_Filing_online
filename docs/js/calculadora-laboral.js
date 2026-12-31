@@ -24,27 +24,45 @@
     'use strict';
 
     // ==================== PARÁMETROS VIGENTES ====================
-    // Todo lo que cambia cada año vive aquí, y en la interfaz se puede ajustar.
+    // Todo lo que cambia con el tiempo vive aquí, y en la interfaz se puede
+    // ajustar. El cálculo usa lo vigente en la fecha de terminación: una baja
+    // de diciembre de 2026 no cambia con el salario mínimo de 2027.
+    //
+    // Cuando se publica un valor nuevo se agrega un renglón al final de su
+    // lista, con la fecha en que entra en vigor, y se corre
+    // herramientas/generar-sitio.js. Mientras falte, el cálculo usa el último
+    // y lo avisa (ver vigenteEn).
+
+    // Tarifa mensual del art. 96 LISR: [límite inferior, cuota fija, % sobre
+    // el excedente]. El Anexo 8 de la RMF 2027 repitió la de 2026.
+    const TARIFA_MENSUAL_2026 = [
+        [0.01, 0.00, 1.92],
+        [844.60, 16.22, 6.40],
+        [7168.52, 420.95, 10.88],
+        [12598.03, 1011.68, 16.00],
+        [14644.65, 1339.14, 17.92],
+        [17533.65, 1856.84, 21.36],
+        [35362.84, 5665.16, 23.52],
+        [55736.69, 10457.09, 30.00],
+        [106410.51, 25659.23, 32.00],
+        [141880.67, 37009.69, 34.00],
+        [425642.00, 133488.54, 35.00]
+    ];
+
     const PARAMETROS = {
-        anio: 2026,
-        // CONASAMI, vigentes desde el 1 de enero de 2026.
-        salarioMinimo: { general: 315.04, frontera: 440.87 },
-        // INEGI, vigente desde el 1 de febrero de 2026.
-        uma: 117.31,
-        // Tarifa mensual del art. 96 LISR, Anexo 8 RMF 2026 (DOF 28-12-2025).
-        // [límite inferior, cuota fija, % sobre el excedente]
+        // CONASAMI: sale en el DOF en diciembre y rige desde el 1 de enero.
+        salarioMinimo: [
+            { desde: '2026-01-01', general: 315.04, frontera: 440.87 },
+            { desde: '2027-01-01', general: 348.12, frontera: 462.91 }      // DOF 21-12-2026
+        ],
+        // INEGI: sale en el DOF en enero y rige desde el 1 de febrero.
+        uma: [
+            { desde: '2026-02-01', diaria: 117.31 }
+        ],
+        // SAT, Anexo 8 de la RMF: sale en el DOF en diciembre y rige desde el 1 de enero.
         tarifaMensualISR: [
-            [0.01, 0.00, 1.92],
-            [844.60, 16.22, 6.40],
-            [7168.52, 420.95, 10.88],
-            [12598.03, 1011.68, 16.00],
-            [14644.65, 1339.14, 17.92],
-            [17533.65, 1856.84, 21.36],
-            [35362.84, 5665.16, 23.52],
-            [55736.69, 10457.09, 30.00],
-            [106410.51, 25659.23, 32.00],
-            [141880.67, 37009.69, 34.00],
-            [425642.00, 133488.54, 35.00]
+            { desde: '2026-01-01', fuente: 'Anexo 8 RMF 2026', renglones: TARIFA_MENSUAL_2026 },    // DOF 28-12-2025
+            { desde: '2027-01-01', fuente: 'Anexo 8 RMF 2027', renglones: TARIFA_MENSUAL_2026 }     // DOF 29-12-2026
         ]
     };
 
@@ -166,6 +184,34 @@
         return new Date(Date.UTC(anio, mes, Math.min(d.getUTCDate(), ultimoDelMes)));
     }
 
+    /**
+     * El renglón de una lista de PARAMETROS vigente en una fecha. `vencido`:
+     * cumplió un año y no hay otro más nuevo (falta agregarlo). `anterior`: la
+     * fecha es previa al primero de la lista. En ambos casos se usa el más
+     * cercano y `avisoVigencia` lo dice.
+     */
+    function vigenteEn(lista, cuando) {
+        const renglon = [...lista].reverse().find(p => fecha(p.desde) <= cuando) || lista[0];
+        const desde = fecha(renglon.desde);
+        return Object.assign({ anterior: cuando < desde, vencido: cuando >= sumarAnios(desde, 1) }, renglon);
+    }
+
+    function fechaTexto(d) {
+        return d.toLocaleDateString('es-MX', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+    }
+
+    /** Qué se usó cuando la lista no cubre la fecha de la baja; vacío si la cubre. */
+    function avisoVigencia(nombre, vigente, monto, baja) {
+        const captura = 'Captura el valor correcto en «Prestaciones superiores a la ley y parámetros».';
+        if (vigente.vencido) {
+            return [`La calculadora aún no tiene ${nombre} vigente el ${fechaTexto(baja)}: usó el valor anterior, ${dinero(monto)}. ${captura}`];
+        }
+        if (vigente.anterior) {
+            return [`La baja es anterior al ${fechaTexto(fecha(vigente.desde))}, lo más antiguo que tiene la calculadora para ${nombre}: usó ${dinero(monto)}. ${captura}`];
+        }
+        return [];
+    }
+
     function esBisiesto(anio) {
         return (anio % 4 === 0 && anio % 100 !== 0) || anio % 400 === 0;
     }
@@ -264,11 +310,15 @@
         if (errores.length) return { ok: false, errores };
 
         const n = (v) => Math.max(0, Number(v) || 0);
-        const zona = PARAMETROS.salarioMinimo[d.zona] ? d.zona : 'general';
+        const zona = NOMBRES_ZONA[d.zona] ? d.zona : 'general';
+        const smVigente = vigenteEn(PARAMETROS.salarioMinimo, baja);
         const smCapturado = n(d.salarioMinimo);
-        const sm = smCapturado || PARAMETROS.salarioMinimo[zona];
+        const sm = smCapturado || smVigente[zona];
         const smDe = smCapturado ? 'capturado' : `de la ${NOMBRES_ZONA[zona]}`;
-        const uma = n(d.uma) || PARAMETROS.uma;
+        const umaVigente = vigenteEn(PARAMETROS.uma, baja);
+        const umaCapturada = n(d.uma);
+        const uma = umaCapturada || umaVigente.diaria;
+        const tarifa = vigenteEn(PARAMETROS.tarifaMensualISR, baja);
         const primaPct = Math.max(25, n(d.primaVacacionalPct)) / 100;
         if (n(d.primaVacacionalPct) < 25) avisos.push('La prima vacacional no puede ser menor al 25% (art. 80); se usó 25%.');
         const diasAguinaldo = Math.max(15, n(d.diasAguinaldo));
@@ -500,6 +550,11 @@
             }
         }
 
+        // Si las listas no llegan a la fecha de la baja, se dice qué se usó.
+        const usaTope = aplicaPrima || !!supuesto.riesgo;
+        if (usaTope && !smCapturado) avisos.push(...avisoVigencia('el salario mínimo', smVigente, sm, baja));
+        if (d.calcularISR && !umaCapturada) avisos.push(...avisoVigencia('la UMA', umaVigente, uma, baja));
+
         const suma = (grupo) => redondear(conceptos.filter(c => !grupo || c.grupo === grupo)
             .reduce((s, c) => s + c.importe, 0));
         const totales = {
@@ -512,7 +567,7 @@
         let isr = null;
         if (d.calcularISR) {
             isr = estimarISR(conceptos, {
-                uma, ant, tarifa: PARAMETROS.tarifaMensualISR,
+                uma, ant, tarifa: tarifa.renglones,
                 sueldoMensual: n(d.salarioMensualISR) || sd * 30
             });
             totales.isr = isr.total;
@@ -530,10 +585,11 @@
                 sdiManual: sdi !== null && !!n(d.sdiManual),
                 salarioMinimo: sm, zona, salarioMinimoCapturado: !!smCapturado,
                 topeSalarioMinimo: redondear(2 * sm),
-                usaTopeSalarioMinimo: aplicaPrima || !!supuesto.riesgo,
+                usaTopeSalarioMinimo: usaTope,
                 uma, basePrimaAntiguedad: redondear(prima.base),
                 antiguedad: ant, anioDeServicioEnCurso: anioEnCurso, diasVacacionesAnio: vacAnio,
-                diasAguinaldo, primaVacacionalPct: primaPct * 100
+                diasAguinaldo, primaVacacionalPct: primaPct * 100,
+                fechaBaja: d.fechaBaja, fuenteTarifa: tarifa.fuente
             },
             conceptos, totales, isr, avisos
         };
@@ -650,13 +706,13 @@
         if (r.totales.indemnizacion) lineas.push(`Indemnizaciones: ${dinero(r.totales.indemnizacion)}`);
         lineas.push(`TOTAL BRUTO: ${dinero(r.totales.bruto)}`);
         if (r.isr) lineas.push(`ISR estimado: ${dinero(r.isr.total)} · NETO ESTIMADO: ${dinero(r.totales.neto)}`);
-        lineas.push('', `Parámetros ${PARAMETROS.anio}: salario mínimo ${dinero(r.datos.salarioMinimo)} (${nombreZona(r.datos)}), ` +
+        lineas.push('', `Parámetros vigentes el ${fechaTexto(fecha(r.datos.fechaBaja))}: salario mínimo ${dinero(r.datos.salarioMinimo)} (${nombreZona(r.datos)}), ` +
             `UMA ${dinero(r.datos.uma)}. Estimación orientativa.`);
         return lineas.join('\n');
     }
 
     const motor = {
-        PARAMETROS, SUPUESTOS, PERIODOS, NOMBRES_ZONA, calcular, datosFaltantes, resumen, estimarISR, nombreZona,
+        PARAMETROS, SUPUESTOS, PERIODOS, NOMBRES_ZONA, vigenteEn, calcular, datosFaltantes, resumen, estimarISR, nombreZona,
         diasVacaciones, antiguedad, isrTarifaMensual, salarioDiarioDe, fecha, redondear, dinero
     };
 
@@ -779,15 +835,28 @@
                     <li>Gravado ordinario ${dinero(isr.gravadoOrdinario)} sumado al sueldo mensual de ${dinero(isr.sueldoMensual)}: ISR ${dinero(isr.isrOrdinario)}.</li>
                     <li>Pagos por separación: exentos ${dinero(isr.exentoSeparacion)} (90 UMA × ${isr.aniosExencion} año${isr.aniosExencion !== 1 ? 's' : ''}); gravados ${dinero(isr.gravadoSeparacion)}. ${escapar(isr.metodoSeparacion)}: ISR ${dinero(isr.isrSeparacion)}.</li>
                     ${isr.exentoRiesgo ? `<li>Indemnizaciones por riesgo de trabajo exentas: ${dinero(isr.exentoRiesgo)} (art. 93-III LISR).</li>` : ''}
-                    <li>Tarifa mensual art. 96 LISR 2026. No incluye subsidio para el empleo. Es una estimación: la retención exacta la hace el patrón con su nómina.</li>
+                    <li>Tarifa mensual del art. 96 LISR (${escapar(r.datos.fuenteTarifa)}). No incluye subsidio para el empleo. Es una estimación: la retención exacta la hace el patrón con su nómina.</li>
                 </ul>
             </details>` : ''}
         `;
         $('lab-acciones').style.display = '';
     }
 
+    function hoyISO() {
+        const hoy = new Date();
+        return `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+    }
+
+    // Los campos en blanco enseñan lo que se va a usar: lo vigente en la baja.
+    function mostrarParametrosVigentes() {
+        const cuando = fecha(valor('lab-baja')) || fecha(hoyISO());
+        if ($('lab-sm')) $('lab-sm').placeholder = vigenteEn(PARAMETROS.salarioMinimo, cuando)[valor('lab-zona') || 'general'];
+        if ($('lab-uma')) $('lab-uma').placeholder = vigenteEn(PARAMETROS.uma, cuando).diaria;
+    }
+
     function recalcularLaboral() {
         ajustarCamposSegunSupuesto();
+        mostrarParametrosVigentes();
         ultimoResultado = calcular(leerFormulario());
         pintar(ultimoResultado);
         // Las del último año cumplido son las que más se olvidan.
@@ -840,12 +909,7 @@
     }
 
     async function prepararCalculadoraLaboral() {
-        const hoy = new Date();
-        const iso = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
-        if ($('lab-baja') && !$('lab-baja').value) $('lab-baja').value = iso;
-        const sm = $('lab-sm');
-        if (sm && !sm.value) sm.placeholder = PARAMETROS.salarioMinimo[valor('lab-zona')] || '';
-        if ($('lab-uma') && !$('lab-uma').placeholder) $('lab-uma').placeholder = PARAMETROS.uma;
+        if ($('lab-baja') && !$('lab-baja').value) $('lab-baja').value = hoyISO();
         // Expedientes para guardar el cálculo como nota.
         const sel = $('lab-expediente');
         if (sel && typeof obtenerExpedientes === 'function') {
@@ -859,8 +923,6 @@
     }
 
     function cambiarZonaLaboral() {
-        const sm = $('lab-sm');
-        if (sm) sm.placeholder = PARAMETROS.salarioMinimo[valor('lab-zona')] || '';
         recalcularLaboral();
     }
 
@@ -889,7 +951,6 @@
             el.value = v != null && v !== '' ? v : (OMISIONES_FORMULARIO[campo] || '');
         }
         if ($('lab-veinte')) $('lab-veinte').checked = !!datos.incluirVeinteDias;
-        if ($('lab-sm')) $('lab-sm').placeholder = PARAMETROS.salarioMinimo[valor('lab-zona')] || '';
         const sel = $('lab-expediente');
         if (sel) sel.value = expedienteId ? String(expedienteId) : '';
         return recalcularLaboral();

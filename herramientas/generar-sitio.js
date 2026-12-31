@@ -32,7 +32,9 @@ const APP = '/docs/';
 const WHATSAPP_RECOMENDAR = 'https://wa.me/?text=' + encodeURIComponent(
     'Te recomiendo TSJ Filing Online: estrados del TSJ de Quintana Roo, del PJF y del TCA, agenda de audiencias, IA que lee los acuerdos, calculadora de finiquito y estudio de viabilidad de marca en el IMPI. Gratis y sin registro. ' +
     'https://tsjia.empirica.mx/?utm_source=recomendacion&utm_medium=whatsapp&utm_campaign=colega');
-const ACTUALIZADO = '2026-12-02';
+const ACTUALIZADO = '2026-12-30';
+// El sitio del despacho, sin www: con www redirige.
+const DESPACHO = 'https://empirica.mx/';
 
 // ==================== DATOS DE LOS CATÁLOGOS ====================
 
@@ -111,6 +113,22 @@ const TERMINOS = require(path.join(RAIZ, 'docs/js/terminos.js'));
 const PRIVACIDAD = require(path.join(RAIZ, 'docs/js/privacidad.js'));
 // El aviso del estudio de viabilidad, el mismo que muestra la app.
 const AVISO_VIABILIDAD = require(path.join(RAIZ, 'docs/js/impi-viabilidad.js')).AVISO_VIABILIDAD;
+
+// Los parámetros de la calculadora laboral, los mismos con que calcula la app.
+const LABORAL = require(path.join(RAIZ, 'docs/js/calculadora-laboral.js')).PARAMETROS;
+const anioDe = (p) => p.desde.slice(0, 4);
+// El año de los títulos: el del último salario mínimo cargado.
+const ANIO_LABORAL = anioDe(LABORAL.salarioMinimo[LABORAL.salarioMinimo.length - 1]);
+
+function respuestaParametros() {
+    const montos = (p) => `$${p.general.toFixed(2)} en la zona general y $${p.frontera.toFixed(2)} en la Zona Libre de la Frontera Norte`;
+    const [antes, ahora] = LABORAL.salarioMinimo.slice(-2);
+    const uma = LABORAL.uma[LABORAL.uma.length - 1];
+    return `Los vigentes en la fecha de terminación. El salario mínimo diario de ${anioDe(ahora)} es de ${montos(ahora)}; el de ${anioDe(antes)}, de ${montos(antes)}. ` +
+        `La UMA diaria es de $${uma.diaria.toFixed(2)} desde el 1 de febrero de ${anioDe(uma)}` +
+        (anioDe(uma) < ANIO_LABORAL ? `; la de ${ANIO_LABORAL} la publica el INEGI en enero y rige desde el 1 de febrero.` : '.') +
+        ' Si tu caso necesita otro valor, lo capturas en el formulario.';
+}
 
 function formularioCalculadora() {
     const html = fs.readFileSync(path.join(RAIZ, 'docs/index.html'), 'utf8');
@@ -215,7 +233,7 @@ function pie() {
             <div>
                 <strong>⚖️ TSJ Filing Online</strong>
                 <p>Herramienta para abogados y despachos de Quintana Roo: expedientes del TSJ y del PJF, listas de sesión de los Tribunales Colegiados, estrados del TCA y las Juntas, agenda, IA, calculadora laboral y estudio de viabilidad de marca.</p>
-                <p>Desarrollado por <a href="https://www.empirica.mx" rel="noopener">Empírica Legal Lab</a>.</p>
+                <p>Desarrollado por <a href="${DESPACHO}" rel="noopener">Empírica Legal Lab</a>.</p>
             </div>
             <div>
                 <strong>Herramientas</strong>
@@ -252,7 +270,7 @@ const organizacion = {
     '@type': 'Organization',
     '@id': SITIO + '/#organizacion',
     name: 'Empírica Legal Lab',
-    url: 'https://www.empirica.mx',
+    url: DESPACHO,
     email: 'jorge_clemente@empirica.mx'
 };
 
@@ -564,6 +582,7 @@ function paginaEstrados(cat) {
                     <li><strong>Escribe el número o el nombre.</strong> El número va con su año, como 1234/2026.</li>
                     <li><strong>Revisa el acuerdo.</strong> Se abre la consulta en el portal oficial del TSJ. Con "Buscar y Guardar" el expediente queda en tu lista para la próxima vez.</li>
                 </ol>
+                <p>¿Encontraste un acuerdo y necesitas un abogado? Conoce a los <a href="${DESPACHO}landing-abogados-cancun.html" rel="noopener">abogados de Empírica Legal Lab en Cancún</a>.</p>
             </div>
         </section>
 
@@ -758,6 +777,7 @@ function paginaSesiones(pjf, lim, planes) {
                     <li><strong>Los que no están listados:</strong> la app enumera los asuntos que revisó y no encontró en ninguna lista.</li>
                 </ul>
                 <p>Sirve para amparos directos, amparos en revisión, quejas, revisiones fiscales y los demás asuntos de un Tribunal Colegiado de Circuito. Cada uno se busca con su tipo de asunto, porque en una misma lista puede haber dos con el mismo número.</p>
+                <p>¿Necesitas quien lleve tu amparo? Conoce el servicio de <a href="${DESPACHO}landing-amparo-cancun.html" rel="noopener">abogado amparista en Cancún</a> de Empírica Legal Lab.</p>
             </div>
         </section>
 
@@ -808,7 +828,8 @@ const PREGUNTAS_LABORAL = [
         'Cuando el patrón se niega a reinstalar (artículos 49 y 50), cuando el trabajador rescinde por causa imputable al patrón (artículo 52) o en el reajuste por maquinaria nueva (artículo 439). En el despido injustificado del artículo 48 no son obligatorios, aunque suelen pactarse en convenio.'],
     ['¿Cómo se calcula la prima de antigüedad?',
         'Son 12 días de salario por cada año de servicio. El salario se topa al doble del salario mínimo de la zona —la general o la Zona Libre de la Frontera Norte— y nunca baja de un salario mínimo (artículos 485 y 486). En renuncia solo se paga con 15 años o más; en despido, siempre.'],
-    ['¿Cuántos días de vacaciones corresponden en 2026?',
+    ['¿Qué salario mínimo y qué UMA usa la calculadora?', respuestaParametros()],
+    [`¿Cuántos días de vacaciones corresponden en ${ANIO_LABORAL}?`,
         '12 días el primer año, 14 el segundo, 16 el tercero, 18 el cuarto y 20 el quinto; a partir del sexto año, dos días más por cada cinco años de servicio (reforma de "vacaciones dignas").'],
     ['¿La indemnización paga ISR?',
         'Está exenta hasta 90 UMA por cada año de servicio; el excedente paga ISR a la tasa efectiva del último sueldo mensual (artículo 95 de la Ley del ISR). El aguinaldo está exento hasta 30 UMA y la prima vacacional hasta 15 UMA.']
@@ -817,20 +838,20 @@ const PREGUNTAS_LABORAL = [
 function paginaCalculadora() {
     return cabeza({
         ruta: '/calculadora-finiquito-liquidacion/',
-        tituloPagina: 'Calculadora de finiquito y liquidación 2026 (LFT) | Quintana Roo',
-        descripcion: 'Calcula finiquito y liquidación 2026 según la LFT: aguinaldo, vacaciones, prima de antigüedad, 3 meses, 20 días, salarios vencidos e ISR, con fórmulas y artículos.',
+        tituloPagina: `Calculadora de finiquito y liquidación ${ANIO_LABORAL} (LFT) | Quintana Roo`,
+        descripcion: `Calcula finiquito y liquidación ${ANIO_LABORAL} según la LFT: aguinaldo, vacaciones, prima de antigüedad, 3 meses, 20 días, salarios vencidos e ISR, con fórmulas y artículos.`,
         jsonld: [
             {
                 '@context': 'https://schema.org',
                 '@type': 'WebApplication',
-                name: 'Calculadora de finiquito y liquidación 2026',
+                name: `Calculadora de finiquito y liquidación ${ANIO_LABORAL}`,
                 url: SITIO + '/calculadora-finiquito-liquidacion/',
                 applicationCategory: 'FinanceApplication',
                 operatingSystem: 'Web',
                 inLanguage: 'es-MX',
                 offers: { '@type': 'Offer', price: '0', priceCurrency: 'MXN' },
                 publisher: organizacion,
-                description: 'Finiquito, liquidación, prima de antigüedad, salarios vencidos, indemnizaciones por riesgo de trabajo e ISR estimado según la LFT, con salario mínimo y UMA 2026.'
+                description: 'Finiquito, liquidación, prima de antigüedad, salarios vencidos, indemnizaciones por riesgo de trabajo e ISR estimado según la LFT, con el salario mínimo y la UMA vigentes en la fecha de terminación.'
             },
             migas({ nombre: 'Calculadora de finiquito y liquidación', ruta: '/calculadora-finiquito-liquidacion/' }),
             faq(PREGUNTAS_LABORAL)
@@ -839,8 +860,8 @@ function paginaCalculadora() {
         <section class="sitio-hero sitio-hero-chico">
             <div class="sitio-ancho">
                 <nav class="sitio-migas" aria-label="Ruta"><a href="/">Inicio</a> › Calculadora laboral</nav>
-                <h1>Calculadora de finiquito y liquidación 2026</h1>
-                <p class="sitio-lead">Conforme a la Ley Federal del Trabajo, con el salario mínimo y la UMA de 2026. Cada concepto con su fórmula y su artículo, más la estimación del ISR.</p>
+                <h1>Calculadora de finiquito y liquidación ${ANIO_LABORAL}</h1>
+                <p class="sitio-lead">Conforme a la Ley Federal del Trabajo, con el salario mínimo y la UMA vigentes en la fecha de terminación. Cada concepto con su fórmula y su artículo, más la estimación del ISR.</p>
             </div>
         </section>
 
@@ -857,9 +878,10 @@ function paginaCalculadora() {
                     <li><strong>Finiquito:</strong> salarios devengados, aguinaldo proporcional, vacaciones proporcionales por año de servicio y pendientes, prima vacacional y otras percepciones, con el salario base.</li>
                     <li><strong>Liquidación:</strong> indemnización constitucional de 3 meses con salario integrado, 20 días por año cuando la ley los da, prima de antigüedad topada y salarios vencidos con su tope de 12 meses e intereses.</li>
                     <li><strong>Otros supuestos:</strong> rescisión por causa del patrón, cierre de la empresa, reajuste por maquinaria, incapacidad, muerte y riesgos de trabajo (1,095 y 5,000 días, con el tope de 2 salarios mínimos de la zona).</li>
-                    <li><strong>ISR:</strong> exenciones en UMA y tasa efectiva del artículo 95 de la Ley del ISR con la tarifa 2026.</li>
+                    <li><strong>ISR:</strong> exenciones en UMA y tasa efectiva del artículo 95 de la Ley del ISR con la tarifa mensual del Anexo 8 de la RMF.</li>
                 </ul>
                 <p>¿Llevas el juicio? <a href="${APP}?tour=1">Guarda el cálculo en el expediente</a>, agenda las audiencias y lleva los plazos en la misma herramienta.</p>
+                <p>¿Necesitas quien lleve el asunto? Los <a href="${DESPACHO}landing-abogados-cancun.html" rel="noopener">abogados de Empírica Legal Lab en Cancún</a> atienden despidos, liquidaciones y demandas de trabajadores y de empresas.</p>
                 <h2>Preguntas frecuentes</h2>
 ${faqHTML(PREGUNTAS_LABORAL)}
             </div>
@@ -1002,11 +1024,12 @@ function paginaViabilidad(lim, planes) {
             <div class="sitio-ancho">
                 <h2>Tres fuentes del IMPI, un solo dictamen</h2>
                 <ul class="sitio-lista">
-                    <li><strong>Marcanet 2.0:</strong> la búsqueda fonética oficial del IMPI, clase por clase, con las marcas idénticas y parecidas. Sustituye a Marcanet y MARCia, que el IMPI retira el 31 de diciembre de 2026.</li>
+                    <li><strong>Marcanet 2.0:</strong> la búsqueda fonética oficial del IMPI, clase por clase, con las marcas idénticas y parecidas. Sustituye a Marcanet y MARCia desde el 31 de diciembre de 2026.</li>
                     <li><strong>SIGA:</strong> lo publicado en las gacetas, incluidas solicitudes recientes que todavía pueden no verse en las otras.</li>
                 </ul>
                 <p>Cada antecedente se compara con tu propuesta por escritura y por cómo suena en español, por clase de Niza (la misma o una relacionada), por vigencia y por titular. Con eso se clasifica el riesgo y se arma el dictamen con observaciones y recomendaciones.</p>
                 <p><strong>Con logotipo:</strong> si la marca es mixta, figurativa o tridimensional, el estudio busca también su imagen en Marcanet 2.0, en tus clases. Marcanet 2.0 ordena del más parecido al menos parecido sin medir cuánto se parecen, así que esos logotipos se listan aparte, con su imagen, para revisarlos a ojo; no cuentan en el dictamen.</p>
+                <p>¿Vas a presentar la solicitud? Empírica Legal Lab la prepara y le da seguimiento ante el IMPI: conoce el servicio de <a href="${DESPACHO}landing-registro-marcas-mexico.html" rel="noopener">registro de marcas en México</a>.</p>
             </div>
         </section>
 
@@ -1115,6 +1138,7 @@ function paginaPlazosMarca(whatsapp) {
                     <li><strong>Periodo de gracia:</strong> el IMPI da trámite a las solicitudes presentadas dentro de los seis meses posteriores al fin de la vigencia. Pasado ese plazo sin pedirla, el registro caduca de pleno derecho (artículo 238).</li>
                 </ul>
                 <p>¿Llevas varias marcas? En la <a href="${APP}?tour=1#impi">cartera de marcas de la app</a> cada plazo pasa a tus pendientes, el estatus se actualiza desde el IMPI y el reporte por cliente sale en PDF. También puedes hacer el <a href="/estudio-viabilidad-marca-impi/">estudio de viabilidad de una marca nueva</a>.</p>
+                <p>¿Prefieres que un despacho lleve tu marca y sus plazos? Conoce el servicio de <a href="${DESPACHO}landing-registro-marcas-mexico.html" rel="noopener">registro de marcas en México</a> de Empírica Legal Lab.</p>
                 <h2>Preguntas frecuentes</h2>
 ${faqHTML(PREGUNTAS_PLAZOS_MARCA)}
             </div>
