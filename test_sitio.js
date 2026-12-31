@@ -76,6 +76,13 @@ const idsApp = [...app.matchAll(/id="(lab-[^"]+)"/g)].map(m => m[1]).filter(i =>
 const faltan = idsApp.filter(i => !calc.includes(`id="${i}"`));
 verificar('calculadora pública: trae todos los campos de la de la app', faltan.length === 0, faltan.join(', '));
 verificar('calculadora pública: carga el motor', calc.includes('src="/docs/js/calculadora-laboral.js"'));
+// El contacto con el despacho: junto al resultado, con un mensaje fijo (sin montos ni datos).
+const revision = /<a [^>]*href="(https:\/\/wa\.me\/[^"]+)"[^>]*data-medir-origen="calculadora_laboral"[^>]*>⚖️ Que un abogado revise mi caso<\/a>/.exec(
+    (/id="lab-acciones"[\s\S]*?<\/div>/.exec(calc) || [''])[0]);
+verificar('calculadora pública: junto al resultado ofrece que un abogado lo revise', !!revision);
+verificar('calculadora pública: ese mensaje va al WhatsApp del despacho y no lleva cifras',
+    !!revision && /^https:\/\/wa\.me\/529982570828\?text=/.test(revision[1]) && !/\d/.test(decodeURIComponent(revision[1].split('?text=')[1])),
+    revision && decodeURIComponent(revision[1]));
 
 // El año del título y los montos salen del motor.
 const PARAMETROS_LABORALES = require('./docs/js/calculadora-laboral.js').PARAMETROS;
@@ -93,7 +100,8 @@ for (const ruta of paginas) {
 }
 verificar('app: enlaza al despacho sin www', app.includes('href="https://empirica.mx/"') && !app.includes('//www.empirica.mx'));
 for (const [ruta, servicio] of [
-    ['calculadora-finiquito-liquidacion', 'landing-abogados-cancun'],
+    ['calculadora-finiquito-liquidacion', 'landing-abogado-laboral-cancun'],
+    ['estrados-laborales-quintana-roo', 'landing-abogado-laboral-cancun'],
     ['estrados-tsj-quintana-roo', 'landing-abogados-cancun'],
     ['sesiones-tribunales-colegiados-quintana-roo', 'landing-amparo-cancun'],
     ['estudio-viabilidad-marca-impi', 'landing-registro-marcas-mexico'],

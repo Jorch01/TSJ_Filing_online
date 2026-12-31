@@ -35,6 +35,10 @@ const WHATSAPP_RECOMENDAR = 'https://wa.me/?text=' + encodeURIComponent(
 const ACTUALIZADO = '2026-12-30';
 // El sitio del despacho, sin www: con www redirige.
 const DESPACHO = 'https://empirica.mx/';
+// Quien ya tiene su cálculo puede pedir que lo revise un abogado. El mensaje es
+// fijo: no lleva montos ni datos del formulario.
+const WHATSAPP_REVISION_LABORAL = 'https://wa.me/529982570828?text=' + encodeURIComponent(
+    'Hola, usé la calculadora de finiquito de TSJ Filing y quiero que un abogado revise mi caso.');
 
 // ==================== DATOS DE LOS CATÁLOGOS ====================
 
@@ -142,6 +146,7 @@ function formularioCalculadora() {
                             <button class="btn btn-secondary btn-sm" onclick="imprimirCalculoLaboral()">🖨️ Imprimir</button>
                             <button class="btn btn-secondary btn-sm" onclick="recomendarApp('calculadora_sitio', 'calculadora')">💬 Compartir calculadora</button>
                             <a class="btn btn-success btn-sm" href="${APP}?tour=1#laboral">📁 Guardar en un expediente (gratis)</a>
+                            <a class="btn btn-secondary btn-sm" href="${esc(WHATSAPP_REVISION_LABORAL)}" target="_blank" rel="noopener" title="Abre WhatsApp con Empírica Legal Lab, despacho en Cancún" data-medir-origen="calculadora_laboral">⚖️ Que un abogado revise mi caso</a>
                         </div>`);
     return bloque;
 }
@@ -881,7 +886,7 @@ function paginaCalculadora() {
                     <li><strong>ISR:</strong> exenciones en UMA y tasa efectiva del artículo 95 de la Ley del ISR con la tarifa mensual del Anexo 8 de la RMF.</li>
                 </ul>
                 <p>¿Llevas el juicio? <a href="${APP}?tour=1">Guarda el cálculo en el expediente</a>, agenda las audiencias y lleva los plazos en la misma herramienta.</p>
-                <p>¿Necesitas quien lleve el asunto? Los <a href="${DESPACHO}landing-abogados-cancun.html" rel="noopener">abogados de Empírica Legal Lab en Cancún</a> atienden despidos, liquidaciones y demandas de trabajadores y de empresas.</p>
+                <p>¿Necesitas quien lleve el asunto? Los <a href="${DESPACHO}landing-abogado-laboral-cancun.html" rel="noopener">abogados laborales de Empírica Legal Lab en Cancún</a> atienden despidos, liquidaciones y demandas de trabajadores y de empresas. En su página están también los plazos para reclamar.</p>
                 <h2>Preguntas frecuentes</h2>
 ${faqHTML(PREGUNTAS_LABORAL)}
             </div>
@@ -951,6 +956,7 @@ ${unidades.map(u => `                            <li>${esc(u.nombre)} (${esc(u.c
                     </section>
                 </div>
                 <p>¿Calculas una liquidación para el mismo juicio? Usa la <a href="/calculadora-finiquito-liquidacion/">calculadora de finiquito y liquidación</a>.</p>
+                <p>¿Necesitas quien lleve tu juicio? Conoce a los <a href="${DESPACHO}landing-abogado-laboral-cancun.html" rel="noopener">abogados laborales de Empírica Legal Lab en Cancún</a>.</p>
             </div>
         </section>
 
