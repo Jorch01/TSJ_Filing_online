@@ -1442,6 +1442,7 @@ input:focus, textarea:focus, select:focus {
 /* Leyenda de días inhábiles */
 .leyenda-inhabiles { margin-top: 0.5rem; }
 .leyenda-inhabiles-items { display: flex; flex-direction: column; gap: 0.25rem; }
+.leyenda-nota { font-size: 0.75rem; line-height: 1.45; color: var(--text-secondary); margin: 0.5rem 0 0; }
 [data-theme="dark"] .leyenda-inhabiles .leyenda-color[style*="ffebee"] { background: #4a1a1a !important; }
 [data-theme="dark"] .leyenda-inhabiles .leyenda-color[style*="e3f2fd"] { background: #1e3a5f !important; }
 

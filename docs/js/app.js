@@ -89,61 +89,90 @@ let diaSeleccionado = null;
 let vistaExpedientes = localStorage.getItem('vistaExpedientes') || 'cards'; // 'cards' o 'table'
 let diasInhabilesTSJ = []; // Días inhábiles del tribunal
 
-// Días inhábiles fijos del TSJQROO (formato MM-DD) - Calendario 2026
-const DIAS_INHABILES_FIJOS = [
-    { fecha: '01-01', nombre: 'Año Nuevo' },
-    { fecha: '02-02', nombre: 'Aniversario de la Constitución' },
-    { fecha: '02-16', nombre: 'Fiestas Carnestolendas' },
-    { fecha: '02-17', nombre: 'Fiestas Carnestolendas' },
-    { fecha: '02-18', nombre: 'Fiestas Carnestolendas' },
-    { fecha: '03-16', nombre: 'Natalicio de Benito Juárez' },
-    { fecha: '03-30', nombre: 'Semana Santa' },
-    { fecha: '03-31', nombre: 'Semana Santa' },
-    { fecha: '04-01', nombre: 'Semana Santa' },
-    { fecha: '04-02', nombre: 'Semana Santa' },
-    { fecha: '04-03', nombre: 'Semana Santa' },
-    { fecha: '05-01', nombre: 'Día del Trabajo' },
-    { fecha: '05-04', nombre: 'Batalla de Puebla' },
-    { fecha: '06-12', nombre: 'Día del Empleado Estatal' },
-    { fecha: '09-16', nombre: 'Independencia de México' },
-    { fecha: '11-16', nombre: 'Revolución Mexicana' },
-    { fecha: '12-25', nombre: 'Navidad' },
+// Días en que no corren los plazos en el Poder Judicial de Quintana Roo, con su
+// fecha completa: cambian cada año y no se pueden reusar de uno a otro.
+//   2026: Acuerdo General 6/2025.   2027: Acuerdo General 20/2026.
+// El tribunal publica en diciembre el acuerdo del año siguiente (tsjqroo.gob.mx,
+// Acuerdos generales). Al cargarlo aquí, agregar el año a ANIOS_CALENDARIO_TSJ.
+//
+// Solo el PRIMER periodo vacacional de cada semestre suspende los plazos (salvo
+// en materia penal y en huelgas). En el segundo sí corren, así que esos días no
+// van en esta lista sino en SEGUNDO_PERIODO_TSJ, para avisarlo.
+const ANIOS_CALENDARIO_TSJ = [2026, 2027];
+const DIAS_NO_LABORABLES_TSJ = [
+    { desde: '2026-02-02', hasta: '2026-02-02', nombre: 'Aniversario de la Constitución' },
+    { desde: '2026-02-16', hasta: '2026-02-18', nombre: 'Fiestas Carnestolendas' },
+    { desde: '2026-03-16', hasta: '2026-03-16', nombre: 'Natalicio de Benito Juárez' },
+    { desde: '2026-03-30', hasta: '2026-04-03', nombre: 'Semana Santa' },
+    { desde: '2026-05-01', hasta: '2026-05-01', nombre: 'Día del Trabajo' },
+    { desde: '2026-05-04', hasta: '2026-05-04', nombre: 'Batalla de Puebla' },
+    { desde: '2026-06-12', hasta: '2026-06-12', nombre: 'Día del Empleado Estatal' },
+    { desde: '2026-09-16', hasta: '2026-09-16', nombre: 'Independencia de México' },
+    { desde: '2026-10-12', hasta: '2026-10-12', nombre: 'Día de la Nación Pluricultural' },
+    { desde: '2026-11-01', hasta: '2026-11-02', nombre: 'Día de Muertos' },
+    { desde: '2026-11-16', hasta: '2026-11-16', nombre: 'Revolución Mexicana' },
+    { desde: '2026-12-25', hasta: '2026-12-25', nombre: 'Navidad' },
+    { desde: '2027-01-01', hasta: '2027-01-01', nombre: 'Año Nuevo' },
+    { desde: '2027-02-01', hasta: '2027-02-01', nombre: 'Aniversario de la Constitución' },
+    { desde: '2027-02-08', hasta: '2027-02-10', nombre: 'Fiestas Carnestolendas' },
+    { desde: '2027-03-15', hasta: '2027-03-15', nombre: 'Natalicio de Benito Juárez' },
+    { desde: '2027-03-22', hasta: '2027-03-26', nombre: 'Semana Santa' },
+    { desde: '2027-04-30', hasta: '2027-04-30', nombre: 'Día del Trabajo' },
+    { desde: '2027-05-03', hasta: '2027-05-03', nombre: 'Batalla de Puebla' },
+    { desde: '2027-06-11', hasta: '2027-06-11', nombre: 'Día del Empleado Estatal' },
+    { desde: '2027-09-16', hasta: '2027-09-16', nombre: 'Independencia de México' },
+    { desde: '2027-09-25', hasta: '2027-09-25', nombre: 'Transmisión del Poder Ejecutivo del Estado' },
+    { desde: '2027-10-11', hasta: '2027-10-11', nombre: 'Día de la Nación Pluricultural' },
+    { desde: '2027-11-01', hasta: '2027-11-02', nombre: 'Día de Muertos' },
+    { desde: '2027-11-15', hasta: '2027-11-15', nombre: 'Revolución Mexicana' },
+    { desde: '2027-12-25', hasta: '2027-12-25', nombre: 'Navidad' },
+    { desde: '2028-01-01', hasta: '2028-01-01', nombre: 'Año Nuevo' },
+    // Primer periodo vacacional de cada semestre. El de enero de 2026 es de un
+    // acuerdo anterior: se conserva como ya lo traía la app.
+    { desde: '2026-01-01', hasta: '2026-01-07', nombre: 'Vacaciones del tribunal' },
+    { desde: '2026-07-20', hasta: '2026-07-31', nombre: 'Vacaciones del tribunal' },
+    { desde: '2026-12-21', hasta: '2027-01-07', nombre: 'Vacaciones del tribunal' },
+    { desde: '2027-07-19', hasta: '2027-07-30', nombre: 'Vacaciones del tribunal' },
+    { desde: '2027-12-20', hasta: '2028-01-06', nombre: 'Vacaciones del tribunal' },
+];
+const SEGUNDO_PERIODO_TSJ = [
+    { desde: '2026-08-10', hasta: '2026-08-21', texto: 'del 10 al 21 de agosto de 2026' },
+    { desde: '2027-01-18', hasta: '2027-01-29', texto: 'del 18 al 29 de enero de 2027' },
+    { desde: '2027-08-09', hasta: '2027-08-20', texto: 'del 9 al 20 de agosto de 2027' },
+    { desde: '2028-01-17', hasta: '2028-01-28', texto: 'del 17 al 28 de enero de 2028' },
 ];
 
-// Períodos de vacaciones judiciales del TSJQROO (formato: { inicio: 'MM-DD', fin: 'MM-DD' })
-const VACACIONES_JUDICIALES = [
-    { inicio: '01-01', fin: '01-07', nombre: 'Primer período vacacional (continuación)' },
-    { inicio: '01-19', fin: '01-30', nombre: 'Segundo período vacacional (primer semestre)' },
-    { inicio: '07-16', fin: '07-31', nombre: 'Primer período vacacional' },
-    { inicio: '12-22', fin: '12-31', nombre: 'Primer período vacacional (segundo semestre)' },
-];
+/** La fecha local como "2027-01-08", para compararla como texto. */
+function fechaLocalISO(fecha) {
+    return `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, '0')}-${String(fecha.getDate()).padStart(2, '0')}`;
+}
+
+/** Lo que hay que saber de los días inhábiles del mes que se está viendo. */
+function notaCalendarioJudicial(fecha) {
+    const anio = fecha.getFullYear();
+    if (!ANIOS_CALENDARIO_TSJ.includes(anio)) {
+        return `La app no tiene los días inhábiles de ${anio}: revísalos en el acuerdo del tribunal antes de contar un plazo.`;
+    }
+    const mes = fechaLocalISO(fecha).slice(0, 7);
+    const segundo = SEGUNDO_PERIODO_TSJ.find(p => p.desde.slice(0, 7) === mes);
+    return 'Los días inhábiles son los del Poder Judicial de Quintana Roo; los tribunales federales tienen otro calendario. ' +
+        (segundo ? `En el segundo periodo vacacional, ${segundo.texto}, los plazos sí corren. ` : '') +
+        'En materia penal y en huelgas, los plazos corren también en vacaciones.';
+}
 
 // Verificar si una fecha es día inhábil
 function esDiaInhabil(fecha) {
-    const mesdia = `${String(fecha.getMonth() + 1).padStart(2, '0')}-${String(fecha.getDate()).padStart(2, '0')}`;
-    const year = fecha.getFullYear();
-
     // Verificar fines de semana
     if (fecha.getDay() === 0 || fecha.getDay() === 6) {
         return { inhabil: true, razon: fecha.getDay() === 0 ? 'Domingo' : 'Sábado' };
     }
 
-    // Verificar días fijos
-    const diaFijo = DIAS_INHABILES_FIJOS.find(d => d.fecha === mesdia);
-    if (diaFijo) {
-        return { inhabil: true, razon: diaFijo.nombre };
-    }
-
-    // Verificar vacaciones
-    for (const vac of VACACIONES_JUDICIALES) {
-        const [iniMes, iniDia] = vac.inicio.split('-').map(Number);
-        const [finMes, finDia] = vac.fin.split('-').map(Number);
-        const inicio = new Date(year, iniMes - 1, iniDia);
-        const fin = new Date(year, finMes - 1, finDia);
-
-        if (fecha >= inicio && fecha <= fin) {
-            return { inhabil: true, razon: vac.nombre };
-        }
+    // Los del acuerdo de ese año. Los festivos van antes que las vacaciones en
+    // la lista, para que el 25 de diciembre diga "Navidad".
+    const dia = fechaLocalISO(fecha);
+    const noLaborable = DIAS_NO_LABORABLES_TSJ.find(d => dia >= d.desde && dia <= d.hasta);
+    if (noLaborable) {
+        return { inhabil: true, razon: noLaborable.nombre };
     }
 
     // Verificar días inhábiles dinámicos (cargados de configuración)
@@ -4482,6 +4511,9 @@ async function renderizarCalendario() {
 
     const dias = generarDiasDelMes(fechaCalendario, eventos);
     diasContainer.innerHTML = dias;
+
+    const notaJudicial = document.getElementById('calendario-judicial-nota');
+    if (notaJudicial) notaJudicial.textContent = notaCalendarioJudicial(fechaCalendario);
 
     // Actualizar panel de eventos
     actualizarPanelEventos(eventos);
