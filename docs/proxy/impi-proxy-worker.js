@@ -33,7 +33,7 @@
 
 // Sirve para confirmar, desde /health, que el worker publicado es el esperado.
 // Actualízala cuando el cambio valga la pena verificar tras desplegar.
-const WORKER_VERSION = '2027-01-02-contadores-13-meses';
+const WORKER_VERSION = '2027-01-02-limpieza-contadores';
 
 const ALLOWED_ORIGINS = [
     'https://jorch01.github.io',
@@ -291,6 +291,56 @@ async function revisarPaseSesiones(env, request, ahora, url) {
     return pase && (pase.p === true || pase.t === 'sesiones') ? null
         : 'La consulta de sesiones de los Tribunales Colegiados es de Premium: las consultas de prueba se agotaron o el permiso venció.';
 }
+// ---- Limpieza de una sola vez (se quita al terminar) ----
+// Borra los contadores de estudios de la ronda anterior, que ya no se leen, y
+// pone fecha de borrado a los que se guardaron sin ella. No recibe parámetros
+// y repetirla no cambia nada más. Responde cantidades, nunca una clave.
+const LIMPIEZA_LOTE = 100;
+const LIMPIEZA_BORRAR = 'c:viabilidad:siempre:';
+// No se sabe cuándo fue el último uso, así que se toma el más antiguo posible
+// más 393 días: las sesiones se cuentan desde el 27 de octubre de 2026 y la
+// ronda 2 de estudios, desde el 1 de enero de 2027.
+const LIMPIEZA_FECHAR = {
+    'c:sesiones:siempre:': Date.UTC(2027, 10, 24) / 1000,
+    'c:viabilidad:siempre-2:': Date.UTC(2028, 0, 29) / 1000
+};
+
+async function limpiarContadores(kv, hacer) {
+    const claves = [];
+    let cursor, completa = false;
+    for (let pagina = 0; pagina < 20 && !completa; pagina++) {
+        const l = await kv.list(cursor ? { cursor } : {});
+        claves.push(...l.keys);
+        completa = !!l.list_complete;
+        cursor = l.cursor;
+    }
+    const grupos = {};
+    for (const k of claves) {
+        const familia = (/^(c:[a-z_]+:(?:siempre(?:-\d+)?|[\d-]+)|lic2?|ses):/.exec(k.name) || [])[1] || 'otros';
+        const g = grupos[familia] || (grupos[familia] = { total: 0, sinFecha: 0 });
+        g.total++;
+        if (!k.expiration) g.sinFecha++;
+    }
+    const esDe = (nombre, prefijo) => nombre.startsWith(prefijo) && /^[afdi]:[0-9a-f]{64}$/.test(nombre.slice(prefijo.length));
+    const porFechar = claves.filter(k => !k.expiration)
+        .map(k => ({ clave: k.name, prefijo: Object.keys(LIMPIEZA_FECHAR).find(p => esDe(k.name, p)) }))
+        .filter(x => x.prefijo);
+    const porBorrar = claves.filter(k => esDe(k.name, LIMPIEZA_BORRAR)).map(k => k.name);
+    const r = { completa, grupos, porFechar: porFechar.length, porBorrar: porBorrar.length };
+    if (!hacer) return r;
+
+    const tanda = porFechar.slice(0, LIMPIEZA_LOTE);
+    const fechados = await Promise.all(tanda.map(async ({ clave, prefijo }) => {
+        const valor = await kv.get(clave);
+        if (!/^\d{1,6}$/.test(valor || '')) return 0;
+        await kv.put(clave, valor, { expiration: LIMPIEZA_FECHAR[prefijo] });
+        return 1;
+    }));
+    const borrar = porBorrar.slice(0, LIMPIEZA_LOTE - tanda.length);
+    await Promise.all(borrar.map(clave => kv.delete(clave)));
+    return { ...r, fechados: fechados.reduce((a, b) => a + b, 0), borrados: borrar.length };
+}
+
 // ==================== CUOTAS (FIN) ====================
 
 // ==================== SITIO PÚBLICO (INICIO) ====================
@@ -503,6 +553,11 @@ export default {
                     ? await atenderCuotaSitio(env, ipCliente, origin, cuerpo, Date.now(), consultar)
                     : await atenderCuota(env, ipCliente, cuerpo, Date.now(), consultar);
                 return addCORSHeaders(new Response(JSON.stringify(r.datos), { status: r.status, headers: { 'Content-Type': 'application/json' } }), origin);
+            }
+            // ===== Limpieza de una sola vez (se quita al terminar) =====
+            if (path === '/limpieza' && env.CUOTAS) {
+                const r = await limpiarContadores(env.CUOTAS, request.method === 'POST');
+                return addCORSHeaders(new Response(JSON.stringify(r), { status: 200, headers: { 'Content-Type': 'application/json' } }), origin);
             }
             const sinPase = await revisarPase(env, path, request, Date.now());
             if (sinPase) {

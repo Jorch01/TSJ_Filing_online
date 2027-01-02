@@ -250,6 +250,48 @@ const peticion = (pase) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota' ? pase
         verificar('el proxy expone /cuota y deja pasar la cabecera del pase', WORKER.includes("path === '/cuota'") && /CLIENT_HEADER \+ ', ' \+ CUOTA_HEADER/.test(WORKER));
     }
 
+    console.log('\nLimpieza de una sola vez');
+    {
+        vm.runInContext('this.limpiarContadores = limpiarContadores;', W);
+        const h = (s) => require('crypto').createHash('sha256').update(s).digest('hex');
+        const YA = Math.floor(Date.now() / 1000);
+        const almacen = (pagina) => {
+            const m = new Map(), cambios = { put: 0, delete: 0 };
+            const poner = (clave, v, e) => m.set(clave, { v, e });
+            for (let i = 0; i < 60; i++) for (const l of 'afdi') poner(`c:viabilidad:siempre:${l}:${h(l + i)}`, '2');
+            for (let i = 0; i < 20; i++) poner(`c:sesiones:siempre:f:${h('s' + i)}`, String(1 + i % 2));
+            for (let i = 0; i < 9; i++) poner(`c:viabilidad:siempre-2:a:${h('n' + i)}`, '1', i < 4 ? undefined : YA + 1000);
+            for (let i = 0; i < 15; i++) poner(`c:busqueda:2027-01:i:${h('b' + i)}`, '3', YA + 1000);
+            poner('c:viabilidad:siempre:otra-forma', '1'); poner('c:viabilidad_sitio:2027-01:i:' + h('x'), '1', YA + 1000);
+            poner('lic2:' + h('l'), '1', YA + 1000); poner('ses:2:' + h('m'), '{}', YA + 1000); poner('algo raro', 'x');
+            return {
+                m, cambios,
+                list: async (o) => {
+                    const t = [...m].sort(([a], [b]) => (a < b ? -1 : 1)), desde = Number(o.cursor || 0);
+                    return { keys: t.slice(desde, desde + pagina).map(([name, x]) => (x.e ? { name, expiration: x.e } : { name })), list_complete: desde + pagina >= t.length, cursor: String(desde + pagina) };
+                },
+                get: async (k) => (m.has(k) ? m.get(k).v : null),
+                put: async (k, v, o) => { cambios.put++; m.set(k, { v, e: o.expiration }); },
+                delete: async (k) => { cambios.delete++; m.delete(k); }
+            };
+        };
+        const a = almacen(50), antes = new Map(a.m);
+        const cuenta = await W.limpiarContadores(a, false);
+        igual('contar no cambia nada', [a.cambios, a.m.size], [{ put: 0, delete: 0 }, antes.size]);
+        igual('y separa lo que se borra de lo que recibe fecha', [cuenta.completa, cuenta.porBorrar, cuenta.porFechar], [true, 240, 24]);
+        const vueltas = [cuenta];
+        for (let i = 0; i < 4; i++) vueltas.push(await W.limpiarContadores(a, true));
+        igual('por tandas de 100 operaciones, hasta que no queda nada', vueltas.slice(1).map(v => [v.fechados, v.borrados]), [[24, 76], [0, 100], [0, 64], [0, 0]]);
+        const faltan = [...antes.keys()].filter(k => !a.m.has(k));
+        verificar('borra solo los estudios de la ronda anterior', faltan.length === 240 && faltan.every(k => /^c:viabilidad:siempre:[afdi]:/.test(k)));
+        verificar('no cambia el valor de ningún otro', [...a.m].every(([k, x]) => x.v === antes.get(k).v));
+        verificar('no toca los que ya tenían fecha', [...antes].filter(([, x]) => x.e).every(([k, x]) => a.m.get(k).e === x.e));
+        igual('las sesiones se borran el 24 de noviembre de 2027 y los estudios nuevos, el 29 de enero de 2028',
+            ['c:sesiones:siempre:', 'c:viabilidad:siempre-2:'].map(p => [...new Set([...a.m].filter(([k]) => k.startsWith(p) && !antes.get(k).e).map(([, x]) => new Date(x.e * 1000).toISOString().slice(0, 10)))]),
+            [['2027-11-24'], ['2028-01-29']]);
+        verificar('la respuesta no lleva ninguna clave', !/[0-9a-f]{20}|raro|otra-forma/.test(JSON.stringify(vueltas)), JSON.stringify(vueltas[0]));
+    }
+
     console.log(`\n${pasadas} pasadas, ${fallos.length} fallidas`);
     if (fallos.length) {
         console.log('\nFallaron:\n  - ' + fallos.join('\n  - '));
