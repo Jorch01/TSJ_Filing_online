@@ -184,7 +184,7 @@
     }
     async function guardar(copia) {
         try { localStorage.setItem(CLAVE, JSON.stringify(copia)); } catch (e) { /* sin almacenamiento */ }
-        try { document.cookie = COOKIE + '=' + encodeURIComponent(JSON.stringify(copia)) + '; max-age=' + 400 * 86400 + '; path=/; SameSite=Lax'; } catch (e) { /* sin cookies */ }
+        try { document.cookie = COOKIE + '=' + encodeURIComponent(JSON.stringify(copia)) + '; max-age=' + DIAS_OLVIDO * 86400 + '; path=/; SameSite=Lax'; } catch (e) { /* sin cookies */ }
         const db = await baseCuotas();
         if (db) { try { db.transaction('c', 'readwrite').objectStore('c').put(copia, CLAVE); } catch (e) { /* sin base */ } }
     }
