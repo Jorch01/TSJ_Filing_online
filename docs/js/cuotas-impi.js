@@ -20,6 +20,10 @@
  * 2027, porque desde el 12 de diciembre Marcanet 2.0 no respondía y los
  * estudios se descontaban sin dar resultado.
  *
+ * Lo contado "en total" (estudios y consultas de sesiones) se olvida 13 meses
+ * después del último uso, aquí y en el proxy: es lo que dice el aviso de
+ * privacidad.
+ *
  * Dos partes: el motor (puro, se prueba en Node) y lo del navegador.
  */
 (function (global) {
@@ -36,6 +40,13 @@
         sesiones: { limite: 2, periodo: 'siempre', nombre: 'consultas de sesiones de tribunales colegiados' }
     };
 
+    // 393 días son los 13 meses más cortos: así nunca se guarda de más. Lo
+    // guardado antes del 2 de enero de 2027 no trae fecha; se olvida 13 meses
+    // después de que empezó la cuenta (27 de octubre de 2026).
+    const DIAS_OLVIDO = 393;
+    const DIA_MS = 86400000;
+    const OLVIDO_SIN_FECHA = Date.parse('2027-11-24T00:00:00Z');
+
     function mesDe(ahora) {
         const d = new Date(ahora);
         return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
@@ -46,30 +57,34 @@
         const c = copia && copia[tipo];
         if (!c) return 0;
         const { periodo, ronda } = LIMITES[tipo];
-        if (periodo === 'mes' && c.mes !== mesDe(ahora)) return 0;
-        if (ronda && c.ronda !== ronda) return 0;
+        if (periodo === 'mes') {
+            if (c.mes !== mesDe(ahora)) return 0;
+        } else if ((ronda && c.ronda !== ronda) || ahora >= (c.hasta || OLVIDO_SIN_FECHA)) return 0;
         return parseInt(c.n, 10) || 0;
     }
 
     /** Cómo se guarda lo usado de un tipo, para que usadosEn sepa si aún cuenta. */
-    function anotar(tipo, n, ahora) {
+    function anotar(tipo, n, ahora, hasta) {
         const { periodo, ronda } = LIMITES[tipo];
         if (periodo === 'mes') return { mes: mesDe(ahora), n };
-        return ronda ? { ronda, n } : { n };
+        return { ...(ronda ? { ronda } : {}), n, ...(n ? { hasta } : {}) };
     }
 
     /** Junta varias copias (almacén, cookie, base): manda la mayor de cada tipo. */
     function combinar(copias, ahora) {
         const r = {};
         for (const tipo of Object.keys(LIMITES)) {
-            r[tipo] = anotar(tipo, Math.max(0, ...copias.map(c => usadosEn(c, tipo, ahora))), ahora);
+            const valen = copias.filter(c => usadosEn(c, tipo, ahora) > 0);
+            r[tipo] = anotar(tipo, Math.max(0, ...valen.map(c => usadosEn(c, tipo, ahora))), ahora,
+                Math.max(0, ...valen.map(c => c[tipo].hasta || OLVIDO_SIN_FECHA)));
         }
         return r;
     }
 
-    function conUsados(copia, tipo, n, ahora) {
+    /** La copia con lo usado de un tipo al día. Sin `hasta`, es un uso de ahora. */
+    function conUsados(copia, tipo, n, ahora, hasta) {
         const r = JSON.parse(JSON.stringify(copia || {}));
-        r[tipo] = anotar(tipo, n, ahora);
+        r[tipo] = anotar(tipo, n, ahora, hasta || ahora + DIAS_OLVIDO * DIA_MS);
         return r;
     }
 
@@ -83,7 +98,7 @@
         return r;
     }
 
-    const Motor = { LIMITES, mesDe, usadosEn, combinar, conUsados, estado };
+    const Motor = { LIMITES, DIAS_OLVIDO, mesDe, usadosEn, combinar, conUsados, estado };
     if (typeof module !== 'undefined' && module.exports) module.exports = Motor;
     if (typeof document === 'undefined') return;
 
@@ -230,7 +245,9 @@
         const r = await pedirAlServidor(tipo);
         if (r && r.servidor) {
             const usados = Math.max(usadosEn(copia, tipo, ahora), parseInt(r.usados, 10) || 0);
-            await guardar(conUsados(copia, tipo, usados, ahora));
+            // Un "no" del proxy no es un uso: se recuerda un día y luego se le
+            // vuelve a preguntar, porque él sabe cuándo se cumplen los 13 meses.
+            await guardar(conUsados(copia, tipo, usados, ahora, r.permitido ? 0 : ahora + DIA_MS));
             if (!r.permitido) { if (!silencioso) avisar(tipo); return false; }
             pase = r.pase || null;
             refrescarPantalla();

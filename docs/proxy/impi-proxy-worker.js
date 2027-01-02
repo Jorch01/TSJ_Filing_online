@@ -33,7 +33,7 @@
 
 // Sirve para confirmar, desde /health, que el worker publicado es el esperado.
 // Actualízala cuando el cambio valga la pena verificar tras desplegar.
-const WORKER_VERSION = '2027-01-01-estudios-ronda-2';
+const WORKER_VERSION = '2027-01-02-contadores-13-meses';
 
 const ALLOWED_ORIGINS = [
     'https://jorch01.github.io',
@@ -117,6 +117,10 @@ const CUOTAS = {
     // con Turnstile), no por atenderCuota.
     viabilidad_sitio: { limite: 1, periodo: 'mes', vidaPase: 30 * 60 * 1000 }
 };
+// Los días que se guarda un contador después de su último uso, según su
+// periodo. Son los que promete el aviso de privacidad (docs/legal/, sección
+// 7): si cambia uno, cambia el otro. 393 días son los 13 meses más cortos.
+const CUOTA_DIAS = { mes: 40, dia: 2, siempre: 393 };
 // Las rutas que hacen una búsqueda nueva necesitan pase; paginar, ver un
 // detalle o pedir la sesión, no.
 const RUTAS_CON_PASE = ['/marcia/search', '/marcia/imagen', '/siga/search', '/marcanet/fonetica', '/marcanet/expediente', '/marcanet/registro', '/marcanet/titular',
@@ -239,8 +243,7 @@ async function atenderCuota(env, ip, cuerpo, ahora, consultar) {
         return { status: 200, datos: { servidor: true, permitido: false, usados: Math.max(usados, usadosIp >= topeIp ? limite : 0), limite } };
     }
     const nuevo = usados + 1;
-    const ttl = CUOTAS[tipo].periodo === 'mes' ? 40 * 86400 : CUOTAS[tipo].periodo === 'dia' ? 2 * 86400 : undefined;
-    const opciones = ttl ? { expirationTtl: ttl } : undefined;
+    const opciones = { expirationTtl: CUOTA_DIAS[CUOTAS[tipo].periodo] * 86400 };
     const escrituras = claves.map(k => env.CUOTAS.put(k, String(nuevo), opciones));
     if (claveIp) escrituras.push(env.CUOTAS.put(claveIp, String(usadosIp + 1), opciones));
     await Promise.all(escrituras);
@@ -354,7 +357,7 @@ async function atenderCuotaSitio(env, ip, origin, cuerpo, ahora, consultar) {
     const clave = 'c:viabilidad_sitio:' + periodoDe('viabilidad_sitio', ahora) + ':i:' + await sha256Hex('ip|' + ip);
     const usados = parseInt(await env.CUOTAS.get(clave), 10) || 0;
     if (usados >= limite) return { status: 200, datos: { servidor: true, permitido: false, usados, limite } };
-    await env.CUOTAS.put(clave, String(usados + 1), { expirationTtl: 40 * 86400 });
+    await env.CUOTAS.put(clave, String(usados + 1), { expirationTtl: CUOTA_DIAS.mes * 86400 });
     return { status: 200, datos: { servidor: true, permitido: true, usados: usados + 1, limite, pase: await crearPase(env.CUOTA_SECRETO, 'viabilidad_sitio', false, ahora) } };
 }
 

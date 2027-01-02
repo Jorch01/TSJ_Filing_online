@@ -14,7 +14,8 @@
  *   - una licencia Premium vigente no cuenta; una inválida, sí;
  *   - las rutas de búsqueda exigen un pase firmado y vigente; uno alterado o
  *     vencido no sirve; sin KV ni secreto el proxy funciona como antes;
- *   - la cuenta local (cuotas-impi.js) junta sus copias y manda la mayor.
+ *   - la cuenta local (cuotas-impi.js) junta sus copias y manda la mayor;
+ *   - ningún contador se guarda más de lo que promete el aviso de privacidad.
  */
 
 const fs = require('fs');
@@ -36,11 +37,12 @@ const seccion = WORKER.slice(WORKER.indexOf('// ==================== CUOTAS (INI
 const W = { crypto: globalThis.crypto, TextEncoder, btoa, atob, escape, decodeURIComponent, JSON, Math, Date, Promise, String, parseInt, encodeURIComponent, Uint8Array };
 vm.createContext(W);
 vm.runInContext("const CUOTA_HEADER = 'X-TSJ-Cuota';\n" + seccion +
-    '\nthis.atenderCuota = atenderCuota; this.revisarPase = revisarPase; this.leerPase = leerPase; this.crearPase = crearPase; this.identidades = identidades; this.CUOTAS = CUOTAS;', W);
+    '\nthis.atenderCuota = atenderCuota; this.revisarPase = revisarPase; this.leerPase = leerPase; this.crearPase = crearPase; this.identidades = identidades; this.CUOTAS = CUOTAS; this.CUOTA_DIAS = CUOTA_DIAS;', W);
 
 function kv() {
-    const m = new Map();
-    return { m, get: async (k) => (m.has(k) ? m.get(k) : null), put: async (k, v) => { m.set(k, v); } };
+    const m = new Map(), dias = new Map();
+    return { m, dias, get: async (k) => (m.has(k) ? m.get(k) : null),
+        put: async (k, v, o) => { m.set(k, v); dias.set(k, o && o.expirationTtl ? o.expirationTtl / 86400 : 'sin fecha'); } };
 }
 const env = () => ({ CUOTAS: kv(), CUOTA_SECRETO: 'secreto-de-prueba-largo' });
 const MES1 = Date.parse('2026-10-15T12:00:00Z');
@@ -99,6 +101,29 @@ const peticion = (pase) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota' ? pase
         igual('las consultas de sesiones no se reinician', (await pedir('sesiones', chrome)).datos.permitido, false);
         igual('no se borra ni se cambia nada de lo anterior', antes.every(([k, v]) => e.CUOTAS.m.get(k) === v), true);
         igual('la app y el proxy van en la misma ronda', Q.LIMITES.viabilidad.ronda, W.CUOTAS.viabilidad.ronda);
+    }
+
+    console.log('\nCada contador se borra solo, en el plazo del aviso de privacidad');
+    {
+        const plazoDe = async (tipo) => {
+            const e = env();
+            await W.atenderCuota(e, '1.1.1.1', { tipo, ...chrome }, MES1, sinLicencia);
+            return [e.CUOTAS.dias.size, [...new Set(e.CUOTAS.dias.values())]];
+        };
+        igual('las búsquedas del mes: 40 días en las 4 cuentas', await plazoDe('busqueda'), [4, [40]]);
+        igual('las revisiones del día: 2 días', await plazoDe('vigilancia'), [4, [2]]);
+        igual('los estudios: 13 meses', await plazoDe('viabilidad'), [4, [393]]);
+        igual('las consultas de sesiones: 13 meses', await plazoDe('sesiones'), [4, [393]]);
+        let pasados = 0;
+        for (let d = new Date(Date.UTC(2027, 0, 1)); d.getUTCFullYear() < 2031; d.setUTCDate(d.getUTCDate() + 1)) {
+            const limite = new Date(d); limite.setUTCMonth(limite.getUTCMonth() + 13);
+            if (d.getTime() + W.CUOTA_DIAS.siempre * 86400000 > limite.getTime()) pasados++;
+        }
+        igual('393 días nunca pasan de 13 meses, sea cual sea el día del último uso', pasados, 0);
+        igual('la app olvida en el mismo plazo que el proxy', Q.DIAS_OLVIDO, W.CUOTA_DIAS.siempre);
+        const aviso = fs.readFileSync(path.join(__dirname, 'docs', 'legal', 'aviso-privacidad-integral.md'), 'utf8');
+        verificar('el aviso de privacidad promete esos mismos plazos (si cambia, hay que cambiar CUOTA_DIAS)',
+            aviso.includes('Mensuales: 40 días. Diarios: 2 días. Totales (estudios de viabilidad y consultas de sesiones): 13 meses desde el último uso'));
     }
 
     console.log('\nPremium');
@@ -176,15 +201,26 @@ const peticion = (pase) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota' ? pase
         igual('límites: 2 estudios para siempre y 5 búsquedas al mes',
             [Q.LIMITES.viabilidad.limite, Q.LIMITES.viabilidad.periodo, Q.LIMITES.busqueda.limite, Q.LIMITES.busqueda.periodo], [2, 'siempre', 5, 'mes']);
         const ronda = Q.LIMITES.viabilidad.ronda;
-        const a = { busqueda: { mes: '2026-10', n: 2 }, viabilidad: { ronda, n: 1 } };
-        const b = { busqueda: { mes: '2026-10', n: 4 }, sesiones: { n: 1 } };
-        const c = { busqueda: { mes: '2026-09', n: 5 }, viabilidad: { ronda, n: 2 } };
-        igual('de varias copias manda la mayor del mes en curso', Q.combinar([a, b, c], MES1), { viabilidad: { ronda, n: 2 }, busqueda: { mes: '2026-10', n: 4 }, sesiones: { n: 1 } });
+        const DIA = 86400000;
+        const hasta = MES1 + 200 * DIA, despues = MES1 + 300 * DIA;
+        const a = { busqueda: { mes: '2026-10', n: 2 }, viabilidad: { ronda, n: 1, hasta } };
+        const b = { busqueda: { mes: '2026-10', n: 4 }, sesiones: { n: 1, hasta } };
+        const c = { busqueda: { mes: '2026-09', n: 5 }, viabilidad: { ronda, n: 2, hasta: despues } };
+        igual('de varias copias manda la mayor del mes en curso', Q.combinar([a, b, c], MES1),
+            { viabilidad: { ronda, n: 2, hasta: despues }, busqueda: { mes: '2026-10', n: 4 }, sesiones: { n: 1, hasta } });
         const vieja = { busqueda: { mes: '2026-10', n: 3 }, viabilidad: { n: 2 }, sesiones: { n: 2 } };
         igual('una copia de la ronda anterior no gasta estudios, pero sí lo demás', Q.estado(Q.combinar([vieja, {}], MES1), MES1),
             { viabilidad: { usados: 0, limite: 2, restantes: 2 }, busqueda: { usados: 3, limite: 5, restantes: 2 }, sesiones: { usados: 2, limite: 2, restantes: 0 } });
-        igual('el primer estudio nuevo queda anotado en esta ronda', Q.conUsados(vieja, 'viabilidad', 1, MES1).viabilidad, { ronda, n: 1 });
+        igual('el primer estudio nuevo queda anotado en esta ronda y por 13 meses', Q.conUsados(vieja, 'viabilidad', 1, MES1).viabilidad, { ronda, n: 1, hasta: MES1 + 393 * DIA });
         igual('y aunque quede una copia vieja con 2, cuenta solo el nuevo', Q.usadosEn(Q.combinar([vieja, { viabilidad: { ronda, n: 1 } }], MES1), 'viabilidad', MES1), 1);
+        const gastados = Q.conUsados({}, 'viabilidad', 2, MES1);
+        igual('a los 13 meses del último uso se olvida, y un día antes no',
+            [392, 393].map(d => Q.estado(Q.combinar([gastados], MES1 + d * DIA), MES1 + d * DIA).viabilidad.restantes), [0, 2]);
+        igual('leer la cuenta no alarga su plazo', Q.combinar([Q.combinar([gastados], MES1 + 100 * DIA)], MES1 + 200 * DIA).viabilidad.hasta, gastados.viabilidad.hasta);
+        igual('un "no" del proxy se recuerda solo el tiempo que se pide',
+            [0, 1].map(d => Q.usadosEn(Q.conUsados({}, 'sesiones', 2, MES1, MES1 + DIA), 'sesiones', MES1 + d * DIA)), [2, 0]);
+        igual('lo guardado antes sin fecha se olvida el 24 de noviembre de 2027',
+            ['2027-11-23T12:00:00Z', '2027-11-24T12:00:00Z'].map(f => Q.usadosEn(vieja, 'sesiones', Date.parse(f))), [2, 0]);
         igual('lo de un mes anterior no cuenta', Q.usadosEn(c, 'busqueda', MES1), 0);
         igual('el estado dice cuántas quedan', Q.estado(Q.combinar([a, b], MES1), MES1),
             { viabilidad: { usados: 1, limite: 2, restantes: 1 }, busqueda: { usados: 4, limite: 5, restantes: 1 }, sesiones: { usados: 1, limite: 2, restantes: 1 } });
