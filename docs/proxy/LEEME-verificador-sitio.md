@@ -32,7 +32,8 @@ El Worker (sección `MARCANET 2.0`) le habla así:
 
 Un expediente se identifica por tipo de solicitud, año y número (`t`, `a`, `e`). Todo sale compacto y **sin domicilios, correos ni
 teléfonos** de los titulares. La API pide un permiso antifalsificación (cookie + cabecera `X-XSRF-TOKEN`): el Worker lo pide, lo
-reusa 10 minutos y, si el IMPI lo rechaza, pide otro una vez.
+reusa 10 minutos y, si el IMPI lo rechaza, pide otro una vez. También exige la cabecera `User-Agent`: sin ella responde 403 a todo,
+y el `fetch` de Cloudflare no la pone solo. Por eso falló del 12 de diciembre de 2026 al 1 de enero de 2027.
 
 Lo que hay que saber de sus datos (visto en diciembre de 2026):
 

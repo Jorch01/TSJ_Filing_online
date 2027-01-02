@@ -33,7 +33,7 @@
 
 // Sirve para confirmar, desde /health, que el worker publicado es el esperado.
 // Actualízala cuando el cambio valga la pena verificar tras desplegar.
-const WORKER_VERSION = '2026-12-12-marcanet2-app';
+const WORKER_VERSION = '2027-01-01-marcanet2-agente';
 
 const ALLOWED_ORIGINS = [
     'https://jorch01.github.io',
@@ -688,8 +688,11 @@ async function jsonDelIMPI(resp, servicio) {
 // La API pide un par antifalsificación (su cookie más la cabecera
 // X-XSRF-TOKEN): se pide uno, se reusa unos minutos y, si el IMPI lo rechaza,
 // se pide otro una vez.
+// También pide saber qué programa consulta: sin la cabecera User-Agent responde
+// 403, y el fetch de Cloudflare no la pone solo. Va en todas las peticiones.
 const MCN2_ORIGEN = 'https://marcanet2.impi.gob.mx';
 const MCN2_BASE = MCN2_ORIGEN + '/ApiBusquedaMarcas/';
+const MCN2_AGENTE = 'consulta-marcas/1.0';
 const MCN2_MAX_RESULTADOS = 300;   // de la fonética, los más parecidos (llega a dar 1000)
 const MCN2_PAGINAS = 3;            // de la simple; su página es de 100 como máximo
 const MCN2_POR_PAGINA = 100;
@@ -751,12 +754,12 @@ function mcn2Cookies(resp) {
 async function mcn2PermisoDe(consultar, ahora, renovar) {
     if (!renovar && mcn2Permiso && mcn2Permiso.hasta > ahora) return mcn2Permiso;
     const resp = await consultar(MCN2_BASE + 'antiforgery/token', {
-        headers: { 'Accept': 'application/json', 'Referer': MCN2_ORIGEN + '/' }
+        headers: { 'User-Agent': MCN2_AGENTE, 'Accept': 'application/json', 'Referer': MCN2_ORIGEN + '/' }
     });
     try { await resp.text(); } catch (e) { /* sin cuerpo */ }
     const cookies = mcn2Cookies(resp);
     const xsrf = cookies.map(c => /^XSRF-TOKEN=(.+)$/.exec(c)).find(Boolean);
-    if (!resp.ok || !xsrf) throw new Error(MCN2_CAIDO + ' (no entregó su permiso de consulta)' + MCN2_TEMPORAL);
+    if (!resp.ok || !xsrf) throw new Error(MCN2_CAIDO + ' (no entregó su permiso de consulta' + (resp.ok ? '' : ', error ' + resp.status + ' de su servidor') + ')' + MCN2_TEMPORAL);
     let valor = xsrf[1];
     try { valor = decodeURIComponent(valor); } catch (e) { /* ya venía limpio */ }
     mcn2Permiso = { cookies, xsrf: valor, hasta: ahora + MCN2_VIDA_PERMISO };
@@ -770,7 +773,7 @@ async function mcn2Pedir(consultar, ruta, cuerpo, ahora) {
         const resp = await consultar(MCN2_BASE + ruta, {
             method: 'POST',
             headers: {
-                'Content-Type': 'application/json', 'Accept': 'application/json',
+                'User-Agent': MCN2_AGENTE, 'Content-Type': 'application/json', 'Accept': 'application/json',
                 'X-XSRF-TOKEN': permiso.xsrf, 'Cookie': permiso.cookies.join('; '),
                 'Origin': MCN2_ORIGEN, 'Referer': MCN2_ORIGEN + '/'
             },
@@ -989,7 +992,7 @@ async function atenderMcn2Logo(clave, consultar) {
     let resp;
     try {
         resp = await consultar(MCN2_BASE + 'api/Logo?Type=' + Number(m[1]) + '&Year=' + Number(m[2]) + '&Number=' + Number(m[3]), {
-            headers: { 'Accept': 'image/png,image/jpeg,image/*;q=0.8', 'Referer': MCN2_ORIGEN + '/' }
+            headers: { 'User-Agent': MCN2_AGENTE, 'Accept': 'image/png,image/jpeg,image/*;q=0.8', 'Referer': MCN2_ORIGEN + '/' }
         });
     } catch (e) {
         return jsonSimple({ error: MCN2_CAIDO + MCN2_TEMPORAL }, 502);

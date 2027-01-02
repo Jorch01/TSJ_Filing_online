@@ -69,9 +69,11 @@ function impi(rutas, opciones) {
         const u = String(url);
         const llamada = { url: u, init, cuerpo: init && init.body ? JSON.parse(init.body) : null };
         llamadas.push(llamada);
+        // El IMPI rechaza a quien no dice qué programa consulta (enero de 2027).
+        if (!((init && init.headers) || {})['User-Agent']) return respuesta('', 403, []);
         if (u.endsWith('/antiforgery/token')) {
             permisos++;
-            if (opciones.sinPermiso) return respuesta('', 500, []);
+            if (opciones.sinPermiso) return respuesta('', opciones.sinPermiso === true ? 500 : opciones.sinPermiso, []);
             return respuesta('', 200, [
                 'AWSALB=abc; Expires=Sat, 19 Dec 2026 16:23:27 GMT; Path=/',
                 '.AspNetCore.Antiforgery.x=cookie' + permisos + '; path=/; secure; samesite=strict; httponly',
@@ -109,6 +111,7 @@ const AHORA = Date.parse('2026-12-12T12:00:00Z');
         igual('manda la cabecera X-XSRF-TOKEN decodificada', busqueda.init.headers['X-XSRF-TOKEN'], 'tok/1');
         verificar('y las cookies del permiso (sin atributos)', busqueda.init.headers.Cookie === 'AWSALB=abc; .AspNetCore.Antiforgery.x=cookie1; XSRF-TOKEN=tok%2F1', busqueda.init.headers.Cookie);
         igual('como lo hace la página de Marcanet 2.0', [busqueda.init.method, busqueda.init.headers.Origin, busqueda.init.headers['Content-Type']], ['POST', 'https://marcanet2.impi.gob.mx', 'application/json']);
+        verificar('dice qué programa consulta en todas las peticiones (sin eso, el IMPI responde 403)', c.llamadas.every(l => /^[\w-]+\/[\d.]+$/.test(l.init.headers['User-Agent'])), JSON.stringify(c.llamadas.map(l => l.init.headers['User-Agent'])));
         await W.atenderMcn2('/marcanet2/fonetica', { denominacion: 'Sol' }, c, AHORA + 60000);
         igual('la segunda búsqueda reusa el permiso', c.permisos(), 1);
         await W.atenderMcn2('/marcanet2/fonetica', { denominacion: 'Sol' }, c, AHORA + 11 * 60000);
@@ -128,6 +131,9 @@ const AHORA = Date.parse('2026-12-12T12:00:00Z');
         const W3 = cargar();
         const r3 = await W3.atenderMcn2('/marcanet2/fonetica', { denominacion: 'Luna' }, impi({}, { sinPermiso: true }), AHORA);
         verificar('si no entrega el permiso: 502', r3.status === 502 && /no entregó su permiso/.test(r3.datos.error), JSON.stringify(r3));
+        const W4 = cargar();
+        const r4 = await W4.atenderMcn2('/marcanet2/fonetica', { denominacion: 'Luna' }, impi({}, { sinPermiso: 403 }), AHORA);
+        verificar('y dice con qué error respondió el IMPI, para no confundir un rechazo con una caída', r4.status === 502 && /permiso de consulta, error 403 de su servidor\)/.test(r4.datos.error), JSON.stringify(r4));
     }
 
     console.log('\nBúsqueda fonética');
@@ -362,10 +368,11 @@ const AHORA = Date.parse('2026-12-12T12:00:00Z');
     {
         const W = cargar();
         const PNG = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
-        let pedida = '';
-        const servir = (bytes, tipo, status) => async (u) => { pedida = u; return new Response(bytes, { status: status || 200, headers: { 'Content-Type': tipo || 'image/png' } }); };
+        let pedida = '', agente = '';
+        const servir = (bytes, tipo, status) => async (u, o) => { pedida = u; agente = ((o && o.headers) || {})['User-Agent']; return new Response(bytes, { status: status || 200, headers: { 'Content-Type': tipo || 'image/png' } }); };
         const r = await W.atenderMcn2Logo('1-1985-3572276', servir(PNG));
         igual('pide api/Logo con tipo, año y número', pedida, 'https://marcanet2.impi.gob.mx/ApiBusquedaMarcas/api/Logo?Type=1&Year=1985&Number=3572276');
+        verificar('y dice qué programa la pide', /^[\w-]+\/[\d.]+$/.test(agente), String(agente));
         igual('y devuelve la imagen como imagen, con caché de un día', [r.status, r.headers.get('Content-Type'), r.headers.get('Cache-Control'), (await r.arrayBuffer()).byteLength],
             [200, 'image/png', 'public, max-age=86400', PNG.length]);
         igual('una clave mal formada no llega al IMPI: 400', (await W.atenderMcn2Logo('1-85-x', servir(PNG))).status, 400);
