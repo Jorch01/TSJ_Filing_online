@@ -15,6 +15,11 @@
  * toca), y manda la mayor. Sirve cuando el proxy todavía no tiene activados
  * los límites y para avisar sin esperar a la red.
  *
+ * Para devolver sus estudios a todos se sube `ronda`, aquí y en el proxy: lo
+ * contado en la ronda anterior deja de valer. La 2 empezó el 1 de enero de
+ * 2027, porque desde el 12 de diciembre Marcanet 2.0 no respondía y los
+ * estudios se descontaban sin dar resultado.
+ *
  * Dos partes: el motor (puro, se prueba en Node) y lo del navegador.
  */
 (function (global) {
@@ -23,7 +28,7 @@
     // ==================== MOTOR ====================
 
     const LIMITES = {
-        viabilidad: { limite: 2, periodo: 'siempre', nombre: 'estudios de viabilidad' },
+        viabilidad: { limite: 2, periodo: 'siempre', ronda: 2, nombre: 'estudios de viabilidad' },
         busqueda: { limite: 5, periodo: 'mes', nombre: 'búsquedas en el IMPI este mes' },
         // No es del IMPI, pero se cuenta igual: las consultas de prueba de las
         // sesiones de los Tribunales Colegiados (sesiones-pjf.js), que con
@@ -36,27 +41,35 @@
         return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
     }
 
-    /** Lo usado de un tipo en el periodo de `ahora`, según una copia guardada. */
+    /** Lo usado de un tipo en el periodo de `ahora` y la ronda en curso, según una copia guardada. */
     function usadosEn(copia, tipo, ahora) {
         const c = copia && copia[tipo];
         if (!c) return 0;
-        if (LIMITES[tipo].periodo === 'mes') return c.mes === mesDe(ahora) ? (parseInt(c.n, 10) || 0) : 0;
+        const { periodo, ronda } = LIMITES[tipo];
+        if (periodo === 'mes' && c.mes !== mesDe(ahora)) return 0;
+        if (ronda && c.ronda !== ronda) return 0;
         return parseInt(c.n, 10) || 0;
+    }
+
+    /** Cómo se guarda lo usado de un tipo, para que usadosEn sepa si aún cuenta. */
+    function anotar(tipo, n, ahora) {
+        const { periodo, ronda } = LIMITES[tipo];
+        if (periodo === 'mes') return { mes: mesDe(ahora), n };
+        return ronda ? { ronda, n } : { n };
     }
 
     /** Junta varias copias (almacén, cookie, base): manda la mayor de cada tipo. */
     function combinar(copias, ahora) {
         const r = {};
         for (const tipo of Object.keys(LIMITES)) {
-            const n = Math.max(0, ...copias.map(c => usadosEn(c, tipo, ahora)));
-            r[tipo] = LIMITES[tipo].periodo === 'mes' ? { mes: mesDe(ahora), n } : { n };
+            r[tipo] = anotar(tipo, Math.max(0, ...copias.map(c => usadosEn(c, tipo, ahora))), ahora);
         }
         return r;
     }
 
     function conUsados(copia, tipo, n, ahora) {
         const r = JSON.parse(JSON.stringify(copia || {}));
-        r[tipo] = LIMITES[tipo].periodo === 'mes' ? { mes: mesDe(ahora), n } : { n };
+        r[tipo] = anotar(tipo, n, ahora);
         return r;
     }
 

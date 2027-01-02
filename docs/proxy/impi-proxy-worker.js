@@ -33,7 +33,7 @@
 
 // Sirve para confirmar, desde /health, que el worker publicado es el esperado.
 // Actualízala cuando el cambio valga la pena verificar tras desplegar.
-const WORKER_VERSION = '2027-01-01-marcanet2-agente';
+const WORKER_VERSION = '2027-01-01-estudios-ronda-2';
 
 const ALLOWED_ORIGINS = [
     'https://jorch01.github.io',
@@ -99,7 +99,11 @@ const CUOTA_HEADER = 'X-TSJ-Cuota';
 // Sin ellos el worker funciona como antes, sin límites del lado del servidor
 // (la app sigue contando en el navegador).
 const CUOTAS = {
-    viabilidad: { limite: 2, periodo: 'siempre', vidaPase: 30 * 60 * 1000 },
+    // ronda: al subirla (aquí y en cuotas-impi.js) todos vuelven a tener sus
+    // estudios, porque lo contado en la anterior deja de leerse. La 2 empezó
+    // el 1 de enero de 2027: desde el 12 de diciembre Marcanet 2.0 no respondía
+    // y los estudios se descontaban sin dar resultado.
+    viabilidad: { limite: 2, periodo: 'siempre', ronda: 2, vidaPase: 30 * 60 * 1000 },
     busqueda: { limite: 5, periodo: 'mes', vidaPase: 10 * 60 * 1000 },
     // Revisar las marcas vigiladas y las búsquedas guardadas en segundo plano:
     // no gasta búsquedas, pero tiene un tope diario por si alguien lo usa
@@ -160,7 +164,7 @@ function periodoDe(tipo, ahora) {
     const d = new Date(ahora);
     if (CUOTAS[tipo].periodo === 'mes') return d.toISOString().slice(0, 7);
     if (CUOTAS[tipo].periodo === 'dia') return d.toISOString().slice(0, 10);
-    return 'siempre';
+    return 'siempre' + (CUOTAS[tipo].ronda ? '-' + CUOTAS[tipo].ronda : '');
 }
 
 // La huella y el id de dispositivo los manda el navegador, así que quien

@@ -36,7 +36,7 @@ const seccion = WORKER.slice(WORKER.indexOf('// ==================== CUOTAS (INI
 const W = { crypto: globalThis.crypto, TextEncoder, btoa, atob, escape, decodeURIComponent, JSON, Math, Date, Promise, String, parseInt, encodeURIComponent, Uint8Array };
 vm.createContext(W);
 vm.runInContext("const CUOTA_HEADER = 'X-TSJ-Cuota';\n" + seccion +
-    '\nthis.atenderCuota = atenderCuota; this.revisarPase = revisarPase; this.leerPase = leerPase; this.crearPase = crearPase; this.CUOTAS = CUOTAS;', W);
+    '\nthis.atenderCuota = atenderCuota; this.revisarPase = revisarPase; this.leerPase = leerPase; this.crearPase = crearPase; this.identidades = identidades; this.CUOTAS = CUOTAS;', W);
 
 function kv() {
     const m = new Map();
@@ -78,6 +78,27 @@ const peticion = (pase) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota' ? pase
         igual('ni el mes siguiente', (await pedir(chrome, MES2)).datos.permitido, false);
         igual('ni desde otro navegador', (await pedir(safari, MES2)).datos.permitido, false);
         igual('los estudios no gastan búsquedas', (await W.atenderCuota(e, '1.1.1.1', { tipo: 'busqueda', ...chrome }, MES1, sinLicencia)).datos.usados, 1);
+    }
+
+    console.log('\nLa ronda 2 de los estudios: los gastados antes ya no cuentan');
+    {
+        // Lo que dejó guardado la primera ronda, sin número: el equipo con sus
+        // 2 estudios, la red con sus 6, y las 2 consultas de sesiones.
+        const e = env();
+        const ids = await W.identidades('1.1.1.1', chrome);
+        for (const tipo of ['viabilidad', 'sesiones']) {
+            for (const id of ids.equipo) e.CUOTAS.m.set('c:' + tipo + ':siempre:' + id, '2');
+            e.CUOTAS.m.set('c:' + tipo + ':siempre:' + ids.ip, '6');
+        }
+        const antes = [...e.CUOTAS.m];
+        const pedir = (tipo, quien) => W.atenderCuota(e, '1.1.1.1', { tipo, ...quien }, MES1, sinLicencia);
+        const r = [];
+        for (let i = 0; i < 3; i++) r.push((await pedir('viabilidad', chrome)).datos);
+        igual('quien ya había gastado los 2 vuelve a tener 2, no más', r.map(x => [x.permitido, x.usados]), [[true, 1], [true, 2], [false, 2]]);
+        igual('y otro equipo de la misma red también', (await pedir('viabilidad', otroEquipo)).datos.usados, 1);
+        igual('las consultas de sesiones no se reinician', (await pedir('sesiones', chrome)).datos.permitido, false);
+        igual('no se borra ni se cambia nada de lo anterior', antes.every(([k, v]) => e.CUOTAS.m.get(k) === v), true);
+        igual('la app y el proxy van en la misma ronda', Q.LIMITES.viabilidad.ronda, W.CUOTAS.viabilidad.ronda);
     }
 
     console.log('\nPremium');
@@ -154,10 +175,16 @@ const peticion = (pase) => ({ headers: { get: (h) => (h === 'X-TSJ-Cuota' ? pase
     {
         igual('límites: 2 estudios para siempre y 5 búsquedas al mes',
             [Q.LIMITES.viabilidad.limite, Q.LIMITES.viabilidad.periodo, Q.LIMITES.busqueda.limite, Q.LIMITES.busqueda.periodo], [2, 'siempre', 5, 'mes']);
-        const a = { busqueda: { mes: '2026-10', n: 2 }, viabilidad: { n: 1 } };
+        const ronda = Q.LIMITES.viabilidad.ronda;
+        const a = { busqueda: { mes: '2026-10', n: 2 }, viabilidad: { ronda, n: 1 } };
         const b = { busqueda: { mes: '2026-10', n: 4 }, sesiones: { n: 1 } };
-        const c = { busqueda: { mes: '2026-09', n: 5 }, viabilidad: { n: 2 } };
-        igual('de varias copias manda la mayor del mes en curso', Q.combinar([a, b, c], MES1), { viabilidad: { n: 2 }, busqueda: { mes: '2026-10', n: 4 }, sesiones: { n: 1 } });
+        const c = { busqueda: { mes: '2026-09', n: 5 }, viabilidad: { ronda, n: 2 } };
+        igual('de varias copias manda la mayor del mes en curso', Q.combinar([a, b, c], MES1), { viabilidad: { ronda, n: 2 }, busqueda: { mes: '2026-10', n: 4 }, sesiones: { n: 1 } });
+        const vieja = { busqueda: { mes: '2026-10', n: 3 }, viabilidad: { n: 2 }, sesiones: { n: 2 } };
+        igual('una copia de la ronda anterior no gasta estudios, pero sí lo demás', Q.estado(Q.combinar([vieja, {}], MES1), MES1),
+            { viabilidad: { usados: 0, limite: 2, restantes: 2 }, busqueda: { usados: 3, limite: 5, restantes: 2 }, sesiones: { usados: 2, limite: 2, restantes: 0 } });
+        igual('el primer estudio nuevo queda anotado en esta ronda', Q.conUsados(vieja, 'viabilidad', 1, MES1).viabilidad, { ronda, n: 1 });
+        igual('y aunque quede una copia vieja con 2, cuenta solo el nuevo', Q.usadosEn(Q.combinar([vieja, { viabilidad: { ronda, n: 1 } }], MES1), 'viabilidad', MES1), 1);
         igual('lo de un mes anterior no cuenta', Q.usadosEn(c, 'busqueda', MES1), 0);
         igual('el estado dice cuántas quedan', Q.estado(Q.combinar([a, b], MES1), MES1),
             { viabilidad: { usados: 1, limite: 2, restantes: 1 }, busqueda: { usados: 4, limite: 5, restantes: 1 }, sesiones: { usados: 1, limite: 2, restantes: 1 } });
